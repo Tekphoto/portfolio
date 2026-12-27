@@ -2,14 +2,20 @@
 import { scriptRefs } from './bible.js';
 import { norm, same, findTakes } from './takes.js';
 
+// A note that asks for B roll. Never spoken.
+export const NOTE = /[\[(]\s*b[\s-]?rolls?\s*[:.,-]?\s*([^\])\n]{2,160})[\])]|^[ \t]*b[\s-]?rolls?[ \t]*[:.][ \t]*(.{2,160})$/gim;
+// The time the pictures should fit: a line like Time period: Bible times. Never spoken.
+export const PERIOD = /\[\s*(?:time[ \t-]*)?(?:period|era)\s*[:=.-]\s*([^\]\n]{2,60})\]|\(\s*(?:time[ \t-]*)?(?:period|era)\s*[:=]\s*([^)\n]{2,60})\)|^[ \t*]*(?:time[ \t-]*)?(?:period|era)[ \t]*[:=][ \t]*([^\n]{2,60})$/gim;
+export const periodOf = text => { const m = [...String(text || '').replace(/\r/g, '').matchAll(PERIOD)][0]; return m ? (m[1] || m[2] || m[3]).replace(/["“”*]/g, '').replace(/[.\s]+$/, '').trim() : ''; };
 // His format: a title in quotes, then Scene 1. the hook. "spoken words", and so on, then hashtags. Only the spoken words come back.
 export function parseScript(text) {
-  text = String(text || '').replace(/\r/g, '').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").trim(); if (!text) return { title: '', lines: [] };
+  text = String(text || '').replace(/\r/g, '').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(NOTE, ' ').replace(PERIOD, ' ').trim(); if (!text) return { title: '', lines: [] };
   text = scriptRefs(text).text.replace(/(^|\s)#[A-Za-z0-9_]+/g, ' ').trim();
   let title = ''; const t = text.match(/^\s*"([^"\n]{2,90})"\s*(?:\n|$)/); if (t && text.length > t[0].length + 20) { title = t[1].replace(/\.$/, ''); text = text.slice(t[0].length); }
   if (!title) { const m = text.match(/(?:^|\s)scene\s+(?:\d+|one)\b/i), head = m && text.slice(0, m.index).split('\n').map(l => l.trim()).filter(Boolean); if (head?.length && head[0].length <= 90) title = head[0].replace(/^title\s*[:.]\s*/i, '').replace(/^["'*#\s]+|["'*\s]+$/g, '').replace(/\.$/, ''); }
-  let said; const label = /(?:^|\s)scene\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b[.:)]?/gi;
+  let said, about = []; const label = /(?:^|\s)scene\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b[.:)]?/gi;
   if (label.test(text)) {
+    about = text.split(label).slice(1).map(p => { const a = p.indexOf('"'); return a > 0 ? p.slice(0, a).replace(/[\[(][^\])]*[\])]/g, ' ').split(/\s+/).map(norm).filter(Boolean).slice(0, 12) : []; });
     said = text.split(label).slice(1).map(p => { const a = p.indexOf('"'), z = p.lastIndexOf('"'); return a >= 0 && z > a ? p.slice(a + 1, z) : p.replace(/^\s*(the hook|the close|hook|close)\.?/i, ''); });
   } else { // a plain script: a short first line on its own is the title, and notes to self are not spoken
     const T = text.match(/^\s*title\s*[:.]\s*(.+)$/im); if (T && !title) { title = T[1].replace(/^["']|["'.]+$/g, ''); text = text.replace(T[0], ''); }
@@ -18,7 +24,29 @@ export function parseScript(text) {
     said = [/^\s*"[\s\S]*"\s*$/.test(text) ? text.trim().slice(1, -1) : text]; }
   const lines = [];
   for (const s of said) for (const x of s.replace(/"/g, '').replace(/\s+/g, ' ').match(/[^.?!]+[.?!]*['"]*\s*/g) || []) { const w = x.trim().split(' ').filter(y => norm(y)); if (w.length) { if (lines.length && w.length < 3 && lines[lines.length - 1].length < 6 && lines.fresh !== lines.length) lines[lines.length - 1].push(...w); else lines.push(w); } }
-  return { title, lines };
+  const w3 = x => x.replace(/[\[(][^\])]*[\])]/g, ' ').split(/\s+/).map(norm).filter(Boolean), scenes = said.length > 1 ? said.map((x, k) => ({ w: w3(x), about: about[k] || [] })).filter(x => x.w.length).map(x => ({ first: x.w.slice(0, 4), last: x.w.slice(-4), about: x.about })) : [];
+  Object.defineProperty(lines, 'scenes', { value: scenes }); return { title, lines };
+}
+// "Scene four", said out loud to keep his place. The phone can hear it as "seen for", "se" and a mumble, or "seem four".
+// He may add its name too, like "scene seven, the close".
+// Where the end of one scene and the start of another stand around it, a few such sounds are never part of the video.
+const CALL = /^(s?cen+e?s?|se+n+e?s?|seems?|se+|sea|sin|sing|seeing|seat|cease|zine|sean|shen|sane)$/, NUM = /^(\d{1,2}|one|won|two|to|too|three|tree|free|four|for|fore|five|fives?|six|sex|sicks|seven|eight|ate|nine|ten|eleven|twelve)$/;
+export function sceneCalls(words, scenes) {
+  const out = new Set(); if (!scenes?.length) return out; const W = words.map(w => norm(w.w)), live = i => W[i] && !words[i].hum, n = W.length;
+  const near = (i, d, k) => { const r = []; for (; i >= 0 && i < n && r.length < k; i += d) if (live(i)) d < 0 ? r.unshift(W[i]) : r.push(W[i]); return r; };
+  const fits = (a, b) => { let h = 0; for (const x of a) if (b.some(y => same(x, y))) h++; return h; };
+  // the name after the number, as the script has it, or the usual ones. A scene that itself opens with those words keeps them.
+  const EXTRA = [['the', 'hook'], ['the', 'close'], ['the', 'closing'], ['the', 'intro'], ['the', 'outro'], ['the', 'opening'], ['the', 'ending'], ['hook'], ['close'], ['closing'], ['intro'], ['outro']];
+  const tail = e => { let best = 0; const at = []; for (let k = e; k < n && at.length < 12; k++) if (live(k)) at.push(k); for (const x of [...scenes.map(s => s.about), ...EXTRA]) if (x?.length > best && x.length <= at.length && x.filter((w, k) => same(w, W[at[k]])).length >= Math.ceil(x.length * .75) && !scenes.some(s => fits(s.first.slice(0, 3), at.slice(0, 3).map(k => W[k])) >= 3)) best = x.length; return best ? at[best - 1] + 1 : e; };
+  for (let i = 0; i < n; i++) {
+    const one = live(i) && W[i].match(/^(s?cene?|seen|seem|seam)(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)$/); // heard as one word
+    if (one) { const e = tail(i + 1); if (!scenes.some(s => s.first[0] === W[i])) for (let k = i; k < e; k++) out.add(k); continue; }
+    if (!live(i) || !CALL.test(W[i])) continue; let j = i + 1; while (j < n && !live(j)) j++; let num = j < n && NUM.test(W[j]); if (num && scenes.some(s => s.first[0] === W[j] && s.first[1] === W[j + 1])) num = false; const c = num ? j + 1 : i + 1, e = num ? tail(c) : c, named = e > c, before = near(i - 1, -1, 4), after = near(e, 1, 4);
+    const ends = before.length > 1 && scenes.some(s => fits(s.last, before) >= Math.min(3, s.last.length)), starts = after.length > 1 && scenes.some(s => fits(s.first, after) >= Math.min(3, s.first.length)), inside = scenes.some(s => s.first[0] === W[i] || (s.last[s.last.length - 1] === W[i] && fits(s.last, near(i, -1, 4)) >= Math.min(3, s.last.length)));
+    if (inside || !(num ? named || ends || starts || /^s?cene$/.test(W[i]) && (i === 0 || words[i].a - words[i - 1].b > .2) : ends && (starts || e >= n || words[i].b - words[i].a < .4))) continue;
+    for (let k = i; k < e; k++) out.add(k); for (let k = e; k < n && words[k].hum; k++) out.add(k); for (let k = i - 1; k >= 0 && words[k].hum; k--) out.add(k);
+  }
+  return out;
 }
 
 // two short words heard as one, like "tock" for "to mock"
@@ -86,12 +114,13 @@ const SELF = /\b(how (do|would|should) (i|you) (say|pronounce|read)|pronounc\w*|
 const flatN = l => l.reduce((n, x) => n + x.length, 0);
 // Script first, then the plain repeat finder for whatever is left.
 export function applyScript(S, lines, known) {
+  const scenes = lines.scenes;
   for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; }
   // "keychains" in the script can be heard as "key chains"
   const pair = new Map(); for (let i = 1; i < S.words.length; i++) { const a = norm(S.words[i - 1].w), b = norm(S.words[i].w); if (a.length > 1 && b.length > 1) pair.set(a + b, a.length); }
   lines = lines.map(l => l.flatMap(w => { const x = norm(w), k = x.length > 5 && pair.get(x), lead = w.search(/[A-Za-z0-9]/); return k && !S.words.some(y => norm(y.w) === x) && /^[A-Za-z0-9]+$/.test(w.slice(lead).replace(/[.,?!:;'"’”]+$/, '')) ? [w.slice(0, lead + k), w.slice(lead + k)] : [w]; }));
   // first set aside what he says to himself, then match the rest
-  const own = findTakes(S.words, known); for (const i of [...own.asides, ...own.gave]) S.words[i].cut = S.words[i].auto = 1;
+  const calls = sceneCalls(S.words, scenes), own = findTakes(S.words, known); for (const i of [...own.asides, ...own.gave, ...calls]) S.words[i].cut = S.words[i].auto = 1;
   const sub = S.words.map((w, i) => i).filter(i => !S.words[i].auto), r = matchScript(sub.map(i => S.words[i]), lines), back = a => a.map(i => sub[i]);
   const m = { ...r, cut: back(r.cut), off: back(r.off), fix: r.fix.map(([i, t]) => [sub[i], t]), takes: r.takes.map(t => ({ pick: t.pick, opts: t.opts.map(back) })) };
   for (const i of m.cut) S.words[i].cut = 1; for (const [i, t] of m.fix) S.words[i].w = t; for (const i of m.off) S.words[i].off = 1;

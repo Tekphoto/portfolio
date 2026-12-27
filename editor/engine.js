@@ -1,7 +1,7 @@
 // Opens a clip, hears it, and saves the finished mp4. Everything happens on the phone.
 import * as M from './lib/mediabunny.min.mjs';
 import { R, FPS, loudness, chunks, snap, brand, spell, length, relisten, recheck } from './plan.js';
-import { caption, title, verse, cover, setType, loadType } from './draw.js';
+import { caption, title, verse, cover, roll, setType, loadType } from './draw.js';
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
 import { under } from './music.js';
@@ -9,7 +9,10 @@ import { under } from './music.js';
 export async function openClip(file) {
   const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) });
   const video = await input.getPrimaryVideoTrack(), audio = await input.getPrimaryAudioTrack();
-  if (!video) throw new Error('That file has no picture in it. Please pick a video.');
+  if (!video) { // a voice recording: the picture will be B roll, or plain
+    if (!audio || !await audio.canDecode()) throw new Error("I couldn't find a picture or a voice in that file. Pick a video or a voice recording.");
+    return { input, video: null, audio, dur: await audio.computeDuration(), w: 1080, h: 1920, codec: null };
+  }
   if (!await video.canDecode()) throw new Error(`This phone's browser can't open this kind of video (${video.codec || 'unknown'}). Try a clip from your phone's own camera.`);
   const sound = audio && await audio.canDecode() ? audio : null;
   const dur = await video.computeDuration(), w = video.displayWidth, h = video.displayHeight;
@@ -106,7 +109,7 @@ export function frameSize(clip) { return clip.h >= clip.w ? [1080, 1920] : [1920
 export async function save(clip, P, pages, opt, tick, signal) {
   const [W, H] = frameSize(clip), total = length(P), frames = Math.round(total * FPS), canvas = new OffscreenCanvas(W, H), c = canvas.getContext('2d', { alpha: false });
   if (opt.type) { setType(opt.type); await loadType(opt.type); }
-  let gl = opt.grade && new OffscreenCanvas(W, H), grade = gl && makeGrader(gl);
+  let gl = opt.grade && clip.video && new OffscreenCanvas(W, H), grade = gl && makeGrader(gl);
   if (gl && !grade && globalThis.document) { gl = document.createElement('canvas'); gl.width = W; gl.height = H; grade = makeGrader(gl); } // some browsers only do color on a canvas of the page
   let handle, target; const name = `finished ${Date.now()}.mp4`;
   try { const root = await navigator.storage.getDirectory(); for await (const old of root.keys()) if (old.startsWith('finished')) await root.removeEntry(old).catch(() => {}); handle = await root.getFileHandle(name, { create: true }); target = new M.StreamTarget(await handle.createWritable(), { chunked: true, chunkSize: 4 << 20 }); }
@@ -150,21 +153,58 @@ export async function save(clip, P, pages, opt, tick, signal) {
     const picture = async () => {
       const want = (function* () { for (const p of P) for (let k = 0; k < p.n; k++) yield p.s + (k + .5) / FPS; })();
       const when = typeof opt.grade === 'function' ? P.flatMap(p => Array.from({ length: p.n }, (_, k) => p.s + (k + .5) / FPS)) : null, light = when ? k => opt.grade(when[k]) : () => opt.grade;
-      const box = cover(clip.w, clip.h, W, H); let n = 0, drawn = false;
-      for await (const s of new M.VideoSampleSink(clip.video).samplesAtTimestamps(want)) {
-        signal.throwIfAborted();
-        if (s) { s.draw(c, ...box); s.close(); drawn = true; if (grade) { grade(canvas, W, H, light(n)); c.drawImage(gl, 0, 0); } } else if (!drawn) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
-        if (opt.title) title(c, W, H, opt.title, n / FPS);
-        if (opt.verses?.length) verse(c, W, H, opt.verses, n / FPS, opt.verseMove, opt.room);
-        if (opt.captions) caption(c, W, H, pages, n / FPS, opt.middle);
-        await vs.add(n / FPS, 1 / FPS); n++; if (n % 10 === 0) tick(n / frames, canvas);
-      }
+      const box = cover(clip.w, clip.h, W, H), over = overlay(opt.rolls || [], W, H); let n = 0, drawn = false;
+      const nothing = async function* () { for (let k = 0; k < frames; k++) yield null; };
+      try {
+        for await (const s of clip.video ? new M.VideoSampleSink(clip.video).samplesAtTimestamps(want) : nothing()) {
+          signal.throwIfAborted();
+          if (s) { s.draw(c, ...box); s.close(); drawn = true; if (grade) { grade(canvas, W, H, light(n)); c.drawImage(gl, 0, 0); } } else if (!drawn || !clip.video) { c.fillStyle = clip.video ? '#000' : '#191512'; c.fillRect(0, 0, W, H); }
+          await over.draw(c, n / FPS);
+          if (opt.title) title(c, W, H, opt.title, n / FPS);
+          if (opt.verses?.length) verse(c, W, H, opt.verses, n / FPS, opt.verseMove, opt.room);
+          if (opt.captions) caption(c, W, H, pages, n / FPS, opt.middle);
+          await vs.add(n / FPS, 1 / FPS); n++; if (n % 10 === 0) tick(n / frames, canvas);
+        }
+      } finally { await over.close(); }
       vs.close();
     };
     await Promise.all([sound(), picture()]);
     await out.finalize();
   } catch (e) { await out.cancel().catch(() => {}); throw e; }
   return handle ? await handle.getFile() : new Blob([target.buffer], { type: 'video/mp4' });
+}
+
+// ---------- B roll ----------
+// Cuts the few seconds that are needed out of a film or a phone clip and keeps them as a small file of their own, so playing and saving stay light.
+export async function snip(src, from, len, tick = () => {}, signal) {
+  const input = new M.Input({ formats: M.ALL_FORMATS, source: src instanceof Blob ? new M.BlobSource(src) : src }), v = await input.getPrimaryVideoTrack(); if (!v || !await v.canDecode()) throw new Error("This phone can't open that clip. Try another one.");
+  const k = Math.min(1, 1920 / Math.max(v.displayWidth, v.displayHeight)), w = Math.round(v.displayWidth * k / 2) * 2, h = Math.round(v.displayHeight * k / 2) * 2, c = new OffscreenCanvas(w, h), x = c.getContext('2d', { alpha: false }), target = new M.BufferTarget();
+  const first = await v.getFirstTimestamp(), N = Math.max(8, Math.round(Math.min(len, await v.computeDuration() - first - from) * FPS)), out = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target }), vs = new M.CanvasSource(c, { codec: 'avc', bitrate: Math.max(2.5e6, Math.min(9e6, w * h * 5)), keyFrameInterval: 1 }); out.addVideoTrack(vs, { frameRate: FPS }); let n = 0;
+  try {
+    await out.start(); const want = (function* () { for (let i = 0; i < N; i++) yield first + from + (i + .5) / FPS; })(); let had = false;
+    for await (const s of new M.VideoSampleSink(v).samplesAtTimestamps(want)) { signal?.throwIfAborted(); if (!s) { if (had) break; n++; continue; } s.draw(x, 0, 0, w, h); s.close(); if (!had) { n = 0; had = true; } await vs.add(n / FPS, 1 / FPS); n++; if (n % 10 === 0) tick(n / N); }
+    if (!had) throw new Error('That part of the clip is empty. Pick another moment.'); vs.close(); await out.finalize();
+  } catch (e) { await out.cancel().catch(() => {}); throw e; } finally { input.dispose?.(); }
+  return { blob: new Blob([target.buffer], { type: 'video/mp4' }), w, h, dur: n / FPS };
+}
+// A film that arrives from its start: read along while it loads, and stop as soon as the wanted part is here
+export async function stream(url, size, signal) {
+  const stop = new AbortController(); signal?.addEventListener('abort', () => stop.abort()); const r = await fetch(url, { signal: stop.signal }); if (!r.ok) throw new Error('That film did not open. Try another one.');
+  const from = r.body.getReader(), buf = new Uint8Array(Math.min(size, 40e6)); let have = 0, done = false, wake = [], bad = null;
+  (async () => { try { for (;;) { const q = await from.read(); if (q.done || have + q.value.length > buf.length) { done = true; stop.abort(); break; } buf.set(q.value, have); have += q.value.length; const w = wake; wake = []; w.forEach(f => f()); } } catch (e) { bad = e; done = true; } wake.forEach(f => f()); })();
+  return { source: new M.CustomSource({ getSize: () => size, prefetchProfile: 'none', read: async (a, b) => { while (have < b && !done) await new Promise(f => wake.push(f)); if (have < b && b <= size && a >= have) throw new Error('That moment is too deep in the film to reach from here. Pick an earlier one.'); return buf.slice(a, Math.min(b, have)); } }), close: () => stop.abort() };
+}
+export async function still(file) { const b = await createImageBitmap(file), k = Math.min(1, 2200 / Math.max(b.width, b.height)), w = Math.round(b.width * k), h = Math.round(b.height * k), c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(b, 0, 0, w, h); b.close(); return { blob: await c.convertToBlob({ type: 'image/jpeg', quality: .92 }), w, h, dur: 0, pic: 1 }; }
+// Hands out the right B roll picture for every frame while the video is being made
+function overlay(list, W, H) {
+  let now = null, img = null, it = null, input = null; const at = t => list.find(v => t >= v.o - 1e-6 && t < v.e - 1e-6);
+  const close = async () => { img?.close?.(); img = null; await it?.return?.(); it = null; input?.dispose?.(); input = null; now = null; };
+  const open = async v => { await close(); now = v; if (v.pic) img = await createImageBitmap(v.blob); else { input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(v.blob) }); const tr = await input.getPrimaryVideoTrack(); v.sink = new M.VideoSampleSink(tr); it = turn(v); } };
+  const turn = v => v.sink.samplesAtTimestamps((function* () { const N = Math.max(1, Math.round(v.dur * FPS)); for (let i = 0; i < N; i++) yield (i + .5) / FPS; })())[Symbol.asyncIterator]();
+  return { at, close, draw: async (c, t) => {
+    const v = at(t); if (!v) return; if (v !== now) await open(v); if (v.pic) return roll(c, W, H, img, v.w, v.h, v, t - v.o);
+    let q = await it.next(); if (q.done || !q.value) { it = turn(v); q = await it.next(); } if (!q.value) return; const f = q.value.toVideoFrame(); try { roll(c, W, H, f, v.w, v.h, v, t - v.o); } finally { f.close(); q.value.close(); }
+  } };
 }
 
 // The finished video stays in the page's own storage until the next one is made.

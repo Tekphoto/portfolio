@@ -8,3 +8,42 @@ Noise removal by RNNoise, Xiph and Shiguredo, BSD and Apache 2.0
 Lettering reader: Tesseract and its English data, Apache 2.0, web build by the tesseract.js project
 Verse finder: made from the King James Version (CrossWire Bible Society text) and the World English Bible, both public domain. Only the reference is ever shown.
 Songs: all 26 were written for this app and may be used in any video, business videos too. The ones with real singers ask for one credit line in the video description, and the app has a button to copy it. Singers: epic-choir by thepok, from VocalSet (Wilkins, Seetharaman, Wahl, Pardo 2018), CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, https://doi.org/10.5281/zenodo.1442513, changed. Details in music/songs.txt
+
+B roll scenes
+The short scenes that come with the editor were cut from these films in the Internet Archive (archive.org). Each film's page marks it as public domain:
+Desert Venture (Part I), 1948. https://archive.org/details/DesertVe1958
+Cabeza Prieta National Wildlife Refuge Desert Wilderness, 2006. https://archive.org/details/gov.fws.aws.3.6
+Screen Traveler: Damascus and Jerusalem, 1936. https://archive.org/details/ScreenTr1936
+Mighty Columbia River, The, 1947. https://archive.org/details/MightyCo1947
+House of the woods: A forest trilogy, 1983. https://archive.org/details/gov.archives.arc.13394
+Volcano Eruptions, 1959. https://archive.org/details/gov.archives.arc.68933
+Universe, 1976. https://archive.org/details/gov.archives.arc.1257658
+Know Your Clouds, 1967. https://archive.org/details/gov.dod.dimoc.29265
+Shock Troops of Disaster: The Story of the New England Hurricane, 1938. https://archive.org/details/ShockTro1938
+Rain for the Earth (Part I), 1937. https://archive.org/details/Rainfort1937
+Ho Ike I Ke Kai (To Understand The Sea), 1983. https://archive.org/details/gov.dod.dimoc.700313
+War Pictorial News, No. 118. Aug. 9, 1943. https://archive.org/details/gov.archives.arc.39187
+Sailing Ship "Danmark" Goes Home Again, 1945. https://archive.org/details/gov.archives.arc.39084
+FDR Fishing, Gulf Port. https://archive.org/details/gov.fdr.271
+King George Reviews American Troops In Africa, 1943. https://archive.org/details/gov.archives.arc.38965
+Sustainable Tillage A.T. Buzby Farm, Woodstown, NJ, 2007. https://archive.org/details/edu.uvm.tillage.7
+Seguridad enlos tractores más que arados y foma de fuerza Part 5, 2010. https://archive.org/details/gov.wa.lni.v1400.2.5
+Hands, 1934. https://archive.org/details/gov.fdr.352.1.2
+Library Of Congress, 1968. https://archive.org/details/gov.archives.arc.47097
+U.s. Submarines Decommissioned, 1946. https://archive.org/details/gov.archives.arc.39100
+Kentucky Pioneers, 1941. https://archive.org/details/kentucky_pioneers
+American Cowboy (Part I), 1950. https://archive.org/details/AmericanCowb
+The Chaplain And The Military Funeral Sergeant Foley Comes Home. https://archive.org/details/gov.archives.arc.36909
+Valley Forge Yule Log. National Park Service. https://archive.org/details/nps-video-vafo-valley-forge-yule-log
+Western Patch nosed Snake. National Park Service. https://archive.org/details/nps-video-grca-western-patch-nosed-snake
+Storm Waves at Redwood National Park. National Park Service. https://archive.org/details/nps-video-redw-storm-waves-at-redwood-national-park
+
+These movies came out in 1930 or earlier, so they are in the public domain in the United States. Only the picture is used, with no sound:
+Ben Hur, 1925. https://archive.org/details/ben-hur-fred-niblo-1925-ramon-novarro-film-muet
+The King of Kings, 1927. https://archive.org/details/the-king-of-kings-1927-by-cecil-b.-de-mille
+From the Manger to the Cross, 1912. https://archive.org/details/from-the-manger-to-the-cross-1912_202605
+The Ten Commandments, 1923. https://archive.org/details/thetencommandments1923syncedsymphonicmusic
+Noah's Ark, 1928. https://archive.org/details/noahs-ark-1928_202401
+Cabiria, 1914. https://archive.org/details/cabiriapargiovannipastrone1914
+The Sea Hawk, 1924. https://archive.org/details/the-sea-hawk-1924-with-sync-symphonic-music
+The Life and Passion of Jesus Christ, 1905. https://archive.org/details/the_life_and_passion_of_jesus_christ

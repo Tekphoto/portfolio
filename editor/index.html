@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://archive.org https://*.archive.org; media-src 'self' data: blob:; connect-src 'self' data: blob: https://archive.org https://*.archive.org; manifest-src 'self'">
 <meta charset="utf-8">
 <title>Phone video editor</title>
+<meta name="claude:search" content="A phone sized video editor that runs in the browser. Pick a talking video, and it cuts the pauses, writes captions from the speech, and saves an mp4. Cut parts can be brought back with a tap. Dark screen with big yellow buttons.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#191512">
 <link rel="stylesheet" href="./style.css">
@@ -22,6 +23,7 @@
   </div>
   <div class="foot">
     <div class="go picker"><span aria-hidden="true">Pick a video</span><input id="file" type="file" accept="video/*" aria-label="Pick a video"></div>
+    <div class="plain picker"><span aria-hidden="true">Use a voice recording</span><input id="voice" type="file" accept="audio/*" aria-label="Use a voice recording"></div>
     <button id="addScript" class="plain">Add my script</button>
     <button id="resume" class="plain" hidden>Keep editing</button>
     <label id="again" class="plain" for="file" hidden></label>
@@ -53,7 +55,8 @@
   </header>
   <div id="stageRow"><div id="stage">
     <video id="v0" playsinline preload="auto"></video><video id="v1" playsinline preload="auto"></video>
-    <canvas id="pic"></canvas><canvas id="cap"></canvas>
+    <video id="b0" muted loop playsinline preload="auto"></video><video id="b1" muted loop playsinline preload="auto"></video>
+    <canvas id="pic"></canvas><canvas id="over"></canvas><canvas id="cap"></canvas>
     <button id="play" aria-label="Play"><svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><path id="playIcon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
   </div><button id="flipBtn" class="small">Flip</button></div>
   <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Move through the video">
@@ -65,6 +68,7 @@
     <button id="caps">Captions</button>
     <button id="lookBtn">Title and color</button>
     <button id="music">Music</button>
+    <button id="broll">B roll</button>
     <button id="save" class="go">Save video</button>
   </nav>
 </section>
