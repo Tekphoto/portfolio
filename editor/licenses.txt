@@ -1,0 +1,10 @@
+Parts this app is built with
+Speech model: parakeet tdt_ctc 110m by NVIDIA and Suno, CC BY 4.0, converted to ONNX by the sherpa onnx project
+ONNX Runtime Web by Microsoft, MIT
+Mediabunny and its AAC encoder by Vanilagy, MPL 2.0 (the encoder holds FFmpeg code, LGPL 2.1)
+Anton, Archivo Black, Bangers, Bebas Neue, Lora, Montserrat, Oswald, Poppins and Roboto Condensed fonts, SIL Open Font License 1.1, full text in lib/fonts-license.txt
+Face reading by MediaPipe Face Landmarker, Google, Apache 2.0
+Noise removal by RNNoise, Xiph and Shiguredo, BSD and Apache 2.0
+Lettering reader: Tesseract and its English data, Apache 2.0, web build by the tesseract.js project
+Verse finder: made from the King James Version (CrossWire Bible Society text) and the World English Bible, both public domain. Only the reference is ever shown.
+Songs: all 26 were written for this app and may be used in any video, business videos too. The ones with real singers ask for one credit line in the video description, and the app has a button to copy it. Singers: epic-choir by thepok, from VocalSet (Wilkins, Seetharaman, Wahl, Pardo 2018), CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, https://doi.org/10.5281/zenodo.1442513, changed. Details in music/songs.txt

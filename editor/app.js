@@ -1,0 +1,425 @@
+import { lines, pieces, pages, length, FPS, spell, stamps, recheck } from './plan.js';
+import { openBible, findVerses, scriptRefs, readRef, say as refText } from './bible.js';
+import { findTakes, applyTakes, use } from './takes.js';
+import { parseScript, applyScript, namesIn } from './script.js';
+import { SONGS, KINDS, CREDIT, pickSong, bed, level } from './music.js';
+import { moments, pickByEyes, guests } from './eyes.js';
+import { makeGrader, readLight, decide, parseCube, signature, differ } from './grade.js';
+import { caption, title, verse, TITLE, measure, LOOK, FONTS, face, setType, loadType } from './draw.js';
+const E = () => import('./engine.js');
+// iPhone and iPad. Safari there has its own rules for sound, saving and picking videos.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const $ = id => document.getElementById(id), el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; };
+const HAT = .4; // how far a hat stands above the forehead, as a part of the face
+const SCREENS = ['home', 'work', 'edit', 'done', 'oops'];
+const show = id => { for (const s of SCREENS) $(s).hidden = s !== id; };
+
+// ---------- what we remember ----------
+let known, clip, file, url, S, P = [], G = [], R = [], undo = [], stopper, finished, resultUrl, busy = false;
+// An edit belongs to the clip's exact size, because the phone's picker can rename a clip each time. Saved in two places.
+const keyOf = f => `edit ${f.size}`, LS = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }, del(k) { try { localStorage.removeItem(k); } catch { } } };
+let deep; const keep = () => {
+  const j = JSON.stringify(S), key = keyOf(file); LS.set(key, j); LS.set('last', JSON.stringify({ name: file.name, size: file.size }));
+  clearTimeout(deep); deep = setTimeout(() => E().then(X => X.store('readwrite', s => s.put(j, key))).catch(() => {}), 400);
+};
+const kept = async f => {
+  let j = LS.get(keyOf(f)); if (!j) try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('edit ') && k.endsWith(' ' + f.size)) j = localStorage.getItem(k); } } catch { }
+  if (!j) j = await E().then(X => X.store('readonly', s => s.get(keyOf(f)))).catch(() => null); try { return JSON.parse(j); } catch { return null; }
+};
+// How a person likes their videos. A new phone starts plain. A phone that was used before there was a choice keeps the look it had.
+const LOOKS = { standard: { cap: 'Montserrat', ttl: 'Montserrat', upper: false, style: 'standard' }, bold: { cap: 'Anton', ttl: 'Anton', upper: true, style: 'warm' } }, typeOf = x => ({ cap: x.cap, ttl: x.ttl, upper: x.upper });
+const setup = (() => { try { const j = JSON.parse(LS.get('setup')); if (FONTS[j?.cap] && FONTS[j.ttl]) return j; } catch { } let used = false; try { used = Object.keys(localStorage).some(k => /^(edit .*|last|script|style|flip)$/.test(k)); } catch { } const s = { ...LOOKS[used ? 'bold' : 'standard'], names: '' }; if (used && LS.get('style')) s.style = LS.get('style'); return s; })();
+const remember = x => { Object.assign(setup, x); LS.set('setup', JSON.stringify(setup)); }; const fresh1 = !LS.get('setup'); remember({});
+const names = () => setup.names.split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+const learn = text => { const have = names(), low = have.map(x => x.toLowerCase()), more = namesIn(text, known).filter(x => !low.includes(x.toLowerCase())); if (more.length) remember({ names: [...have, ...more].join(', ') }); };
+const clock = s => { s = Math.round(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+async function wasHere() { // the quick memory was wiped but older edits are still on the phone: keep the look they had
+  const X = await E().catch(() => null), k = X && await X.store('readonly', s => s.getAllKeys()).catch(() => []); if (k?.some(x => String(x).startsWith('edit '))) remember(LOOKS.bold);
+}
+if (fresh1 && !setup.upper) wasHere();
+async function home() {
+  let l = null; try { l = JSON.parse(LS.get('last')); } catch { }
+  $('resume').hidden = !(S && clip); $('again').hidden = !l || !$('resume').hidden; $('again').textContent = 'Go back to my last edit'; scriptLabel(); show('home');
+  $('lastDone').hidden = true; const X = await E().catch(() => null), f = await X?.lastFinished(); if (f) { $('lastDone').hidden = false; $('lastDone').onclick = () => { finished = f; ready4(); }; }
+}
+$('resume').onclick = () => { show('edit'); go(Math.min(at, length(P))); };
+const scriptLabel = () => { const n = parseScript(LS.get('script')).lines.length; $('addScript').textContent = n ? 'Script added. Change it' : 'Add my script'; };
+$('addScript').onclick = () => scriptSheet(false);
+$('again').onclick = () => { try { const l = JSON.parse(LS.get('last')); $('homeNote').textContent = `Pick “${l.name}” again. Your edit is saved and opens right up.`; } catch { } };
+// The finger lands on a real file box, so no script stands between the tap and the phone's own video picker.
+// Some apps' built in windows never open that picker. Notice that and say what to do.
+let left = false, tapped = 0, waiting;
+const loud = () => { if (IOS) return; $('chrome').classList.add('loud'); $('chromeText').textContent = "No videos showed up? This window may not be able to open them. Copy the address, open Chrome, and paste it at the top."; };
+const away = () => { left = true; clearTimeout(waiting); };
+addEventListener('blur', away); document.addEventListener('visibilitychange', () => { if (document.hidden) away(); });
+$('file').addEventListener('click', () => { left = false; tapped = Date.now(); clearTimeout(waiting); waiting = setTimeout(() => { if (!left) loud(); }, 2500); });
+$('file').addEventListener('cancel', () => { clearTimeout(waiting); if (!left && Date.now() - tapped < 900) loud(); });
+if (/; wv\)/.test(navigator.userAgent)) $('chrome').classList.add('loud');
+$('copy').onclick = async () => {
+  const t = $('address').textContent; let ok = false;
+  try { await navigator.clipboard.writeText(t); ok = true; } catch { const r = document.createRange(); r.selectNodeContents($('address')); const g = getSelection(); g.removeAllRanges(); g.addRange(r); try { ok = document.execCommand('copy'); } catch { } }
+  $('copy').textContent = ok ? 'Copied. Now open Chrome and paste it' : 'Hold your finger on the address to copy it';
+};
+$('file').onchange = e => { away(); const f = e.target.files[0]; e.target.value = ''; if (f) begin(f); };
+
+// ---------- keep the screen on ----------
+let lock; const awake = async on => { try { if (on) lock = await navigator.wakeLock.request('screen'); else { await lock?.release(); lock = null; } } catch { } };
+document.addEventListener('visibilitychange', () => { if (busy && !document.hidden) awake(true); });
+// A playing video also keeps most phones awake, for when the page isn't allowed to ask. So show his clip while working.
+function show1(src) { const v = $('workPic'); v.pause(); v.srcObject = null; v.removeAttribute('src'); if (src instanceof MediaStream) v.srcObject = src; else if (src) v.src = src; else return v.load(); v.muted = true; v.play().catch(() => {}); }
+const say = (t, n) => { $('workTitle').textContent = t; if (n) $('workNote').textContent = n; };
+const bar = p => { $('bar').style.width = `${Math.max(2, Math.min(100, p * 100))}%`; };
+function trouble(e) { if (e?.name === 'AbortError') return; console.error(e); $('oopsText').textContent = /fetch|network/i.test(e?.message) ? 'The connection dropped. Check your Wi Fi and try again.' : e?.message || 'Something went wrong. Please try again.'; show('oops'); }
+
+// ---------- the automatic first edit ----------
+async function begin(f) {
+  file = f; S = clip = null; stopper = new AbortController(); const sig = stopper.signal; busy = true; awake(true);
+  bar(0); say('Opening your video', "Keep this screen open until it's done."); show('work');
+  try {
+    const X = await E(); let fresh = 0, redo = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5);
+    const old = await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
+    if (old?.words && !older) { S = old; if (!S.takes) fresh = 1; else if (!(S.v >= 6)) { redo = JSON.stringify({ ...S, v: 6 }); S.words = await recheck(S.words, clip.dur, async () => [], known); S.v = 6; S.again = 1; } }
+    else {
+      say('Reading the sound'); const pcm = await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); });
+      say('Getting ready to listen'); bar(0);
+      let heard; try { heard = JSON.parse(LS.get('heard ' + f.size)) || undefined; } catch { }
+      const words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names());
+      S = { v: 6, words, keep: {}, trim: [0, clip.dur], captions: true, middle: LOOK.middle }; fresh = 2;
+      if (older) { for (const k of ['trim', 'captions', 'look', 'voice', 'title', 'type']) if (older[k] != null && older[k] !== '') S[k] = older[k]; S.again = 1; }
+    }
+    bible = await openBible().catch(e => { console.warn('no verses', e?.message); return null; }); sig.throwIfAborted();
+    undo = []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < sc.length / 4) { S.words = JSON.parse(raw); delete S.match; delete S.script; applyTakes(S, findTakes(S.words, known)); } } else applyTakes(S, findTakes(S.words, known)); }
+    const typed = LS.get('script') || '', mine = parseScript(typed).lines;
+    if (!fresh && (redo || (mine.length && typed !== S.script))) { // an edit from before: go over it with today's rules, and with a script he added since. Undo brings the old one back.
+      const was = redo || JSON.stringify(S), clean = () => { for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } delete S.match; }, own = S.script; let ok = false;
+      for (const t of [typed, own]) { const sc = parseScript(t || '').lines; if (!sc.length || ok) continue; clean(); applyScript(S, sc, known); if (S.match.said >= sc.length / 4) { ok = true; S.script = t; if (t === typed && !S.title) S.title = parseScript(t).title || LS.get('title') || ''; } }
+      if (ok || redo) { if (!ok) { clean(); delete S.script; applyTakes(S, findTakes(S.words, known)); } S.again = ok && S.script === typed && typed !== own ? 2 : 1; undo.push(was); fresh = 1; S.light = null; } else S = JSON.parse(was);
+    }
+    S.look ||= { style: setup.style, cam: 'auto' };
+    if (older) undo.push(JSON.stringify({ ...older, v: 6, type: older.type || typeOf(LOOKS.bold), look: older.look || S.look }));
+    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto' }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; if (!S.seen || S.light?.v !== 2) { keep(); await look(X, sig); if (fresh) { pickByEyes(S, use); guests(S, use); } } show1(); openEdit();
+  } catch (e) { const X = await E().catch(() => null); X?.stopWorker(); show1(); trouble(e); }
+  busy = false; awake(false);
+}
+// Look at a few still moments: his eyes, and where his chin is so captions stay clear of it. The edit works without this too.
+let lutNow; async function myLut() { if (lutNow === undefined) lutNow = await E().then(X => X.store('readonly', s => s.get('lut'))).then(t => t ? parseCube(t) : null).catch(() => null); return lutNow; }
+const gradeNow = t => { const l = S.look || {}, all = S.light?.[l.cam || 'auto'] || { gain: [1, 1, 1] }, d = all.scenes?.reduce((x, s) => t >= s.from ? s : x, all.scenes[0]) || all; return l.style === 'off' ? { flip: !!l.flip, film: 0 } : { ...d, film: l.style === 'standard' ? 0 : 1, flip: !!l.flip, lut: d.log ? lutNow : null }; };
+async function look(X, sig) {
+  say('Checking your eyes and your framing'); bar(0);
+  try {
+    const Y = await import('./eyes.js'), Z = await import('./flip.js'), marks = []; await Y.openEyes(); const T = moments(S, clip.dur); let n = 0;
+    const stills = [], sigs = [], crowd = [], seenAt = new Set();
+    const F = await X.peek(clip, T, (c, x, t) => { sig?.throwIfAborted(); bar(++n / T.length); const f = Y.readFace(c); if (!seenAt.has(t)) { seenAt.add(t); sigs.push({ t, s: signature(c), l: readLight(x, f, 14) }); if (Y.company(c)) crowd.push(+t.toFixed(2)); } if (marks.length < 30) marks.push(Z.hat(x, f)); return f && { ...f, t }; });
+    // one glimpse of somebody else isn't proof: look closer around it
+    for (const t of crowd.slice(0, 6)) if (!crowd.some(q => q !== t && Math.abs(q - t) < 2.2)) await X.peek(clip, [t - .7, t - .35, t + .35, t + .7].filter(q => q > 0 && q < clip.dur - .1), (c, x, q) => { sig?.throwIfAborted(); if (Y.company(c)) crowd.push(+q.toFixed(2)); }, 1, true);
+    Y.closeEyes();
+    // a clip filmed in more than one place gets its light set for each place
+    sigs.sort((a, b) => a.t - b.t); stills.push(...sigs.map(s => s.l)); const parts = [{ from: 0, l: [] }];
+    for (let i = 0; i < sigs.length; i++) {
+      if (i && differ(sigs[i - 1].s, sigs[i].s) > .115) { let a = sigs[i - 1].t, b = sigs[i].t; for (let k = 0; k < 6 && b - a > .04; k++) { const m = (a + b) / 2, [g] = await X.peek(clip, [m], c => signature(c), 1, true); sig?.throwIfAborted(); if (!g) break; if (differ(g, sigs[i - 1].s) < differ(g, sigs[i].s)) a = m; else b = m; } parts.push({ from: +b.toFixed(3), l: [] }); }
+      parts[parts.length - 1].l.push(sigs[i].l);
+    }
+    if (S.look.flip == null) {
+      let r = Z.reversed(marks);
+      if (r == null && known) try { say('Looking for lettering'); const at = [.12, .35, .6, .85].map(k => clip.dur * k), shots = await X.peek(clip, at, c => { const k = new OffscreenCanvas(c.width, c.height); k.getContext('2d').drawImage(c, 0, 0); return k; }, 2); sig?.throwIfAborted(); r = await Z.readLetters(shots.filter(Boolean), known); Z.closeReader(); } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no lettering check', e?.message); }
+      S.look.sawHat = r == null ? 0 : r ? 2 : 1; S.look.flip = r ?? LS.get('flip') === '1';
+    }
+    const lut = await myLut(); const light = (mode, lut) => { const d = decide(stills, mode, lut); if (parts.length > 1 && parts.length < 40) d.scenes = parts.filter(p => p.l.length).map(p => ({ from: p.from, ...decide(p.l, mode === 'log' || d.log ? 'log' : 'normal', lut) })); return d; }; S.light = { v: 2, auto: light(undefined, lut), log: light('log', lut), normal: light('normal') };
+    const u = [...new Map(F.filter(Boolean).map(f => [f.t, f])).values()], R = Y.rate(u); S.crowd = crowd; S.looks = seenAt.size; S.seen = u.map((f, i) => ({ t: +f.t.toFixed(2), r: R[i] == null ? null : +R[i].toFixed(2) }));
+    const hats = u.filter(f => f.top > 0).map(f => f.top - (f.chin - f.top) * HAT).sort((a, b) => a - b); S.room = hats.length > 3 ? +Math.max(.01, hats[Math.floor(hats.length * .2)]).toFixed(3) : 0;
+    const c = u.map(f => f.chin).sort((a, b) => a - b); if (c.length > 3) S.middle = +Math.max(LOOK.middle, Math.min(.82, c[Math.floor(c.length * .85)] + .11)).toFixed(3);
+  } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no eye check', e?.message); S.seen ||= []; }
+}
+$('stop').onclick = () => { stopper.abort(new DOMException('stop', 'AbortError')); if (!saving) home(); };
+let saving = false;
+
+// ---------- edit screen ----------
+const V = [$('v0'), $('v1')]; let cur = 0, at = 0, k = 0, playing = false, ready = -1, capCtx = $('cap').getContext('2d'), rows = [], W, H;
+function openEdit() {
+  if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(file);
+  for (const v of V) { v.src = url; v.load(); }
+  [W, H] = clip.h >= clip.w ? [1080, 1920] : [1920, 1080]; $('stage').classList.toggle('wide', W > H);
+  $('cap').width = $('pic').width = W / 2; $('cap').height = $('pic').height = H / 2;
+  try { painter ||= makeGrader($('pic')); } catch (e) { console.warn(e.message); } $('stage').classList.toggle('plain', !painter);
+  for (const v of V) { v.onseeked = v.onloadeddata = () => { if (!playing) paint(); }; }
+  for (const v of V) { let again = 0; v.onerror = () => { if (v.src && !saving && again++ < 4) setTimeout(() => { if (saving) return; v.src = url; v.load(); if (!playing) { ready = -1; go(at); } }, 300 * again); }; } // a phone short on video readers can refuse the second one at first
+  show('edit'); loadType(S.type).then(() => { change(); go(0); });
+}
+// ---------- verses ----------
+// The finder runs again whenever the words in the cut change. What the person changed by hand is kept apart, so it survives.
+let bible, vKey, vFound = [];
+function findAll() {
+  const at = S.words.map((w, i) => i).filter(i => !S.words[i].cut && !S.words[i].hum), W = at.map(i => S.words[i].w), key = W.join(' ') + (S.script || ''); if (!bible) return []; if (key === vKey) return vFound;
+  const n = {}; vKey = key; try { vFound = findVerses(bible, W, S.script ? scriptRefs(S.script).refs : []).map(v => { const t = refText(v.r), k = n[t] = (n[t] || 0) + 1; return { id: t + (k > 1 ? ' ' + k : ''), s: at[v.s], e: at[v.e], text: t, sure: v.sure, alt: (v.alt || []).map(refText) }; }); } catch (e) { console.warn('no verses', e?.message); vFound = []; } return vFound;
+}
+// every verse in this edit: found ones with his changes, then the ones he added
+const verses = () => { const fix = S.vs?.fix || {}; return [...findAll().map(v => ({ ...v, ...fix[v.id], id: v.id, was: v.text })), ...(S.vs?.add || []).map((v, k) => ({ ...v, id: '+' + k, sure: 1 }))].map(v => ({ ...v, live: !v.off && (v.sure || v.yes) })).sort((a, b) => a.s - b.s); };
+const fixVerse = (id, x) => { S.vs = { ...S.vs }; if (id[0] === '+') { S.vs.add = S.vs.add.map((v, k) => k === +id.slice(1) ? { ...v, ...x } : v); } else S.vs.fix = { ...S.vs.fix, [id]: { ...S.vs.fix?.[id], ...x } }; };
+const versesOn = () => S.vs?.on ?? setup.verses ?? true;
+function change() { // after every edit: work out the cut again and save it
+  setType(S.type); P = pieces(S, clip.dur); G = pages(S, P, measure(H), W * LOOK.side); R = versesOn() ? stamps(S, P, verses().filter(v => v.live), S.title ? TITLE + .1 : 0) : []; keep();
+  $('len').textContent = `Now ${clock(length(P))}`; $('undo').disabled = !undo.length; $('save').disabled = !P.length; list(); paint();
+}
+function edit(fn) { undo.push(JSON.stringify(S)); if (undo.length > 60) undo.shift(); fn(); change(); go(Math.min(at, length(P))); }
+$('undo').onclick = () => { if (undo.length) { S = JSON.parse(undo.pop()); change(); go(Math.min(at, length(P))); } };
+$('back').onclick = () => { stopPlay(); home(); };
+
+const wordOf = w => w.hum ? 'a mumble' : w.w;
+function list() {
+  const L = $('list'), top = L.scrollTop; L.replaceChildren(); rows = [];
+  if (!S.words.length) { L.append(el('p', 'none', 'I heard no words in this one, so nothing was cut. Use Trim ends to cut the start and the end.')); L.firstChild.style.padding = '16px 6px'; return; }
+  const T = S.takes || [], of = new Map(), first = new Map(); // which unused take a word belongs to
+  T.forEach((t, k) => { t.opts.forEach((o, j) => { if (j !== t.pick) for (const i of o) if (!of.has(i)) of.set(i, k); }); first.set(t.opts[t.pick][0], k); });
+  const kind = i => of.has(i) && S.words[i].cut ? 'take' + of.get(i) : first.has(i) ? 'first' + i : S.words[i].auto && S.words[i].cut && !S.words[i - 1]?.auto && S.words[i].a - (S.words[i - 1]?.b ?? -9) > .3 ? 'aside' : '';
+  if (S.again) L.append(el('p', 'note', S.again === 2 ? 'I matched this clip to your script. Undo brings your earlier edit back.' : 'I went over this clip again and changed the cut. Undo brings your earlier edit back.'));
+  if (!S.title) { const b = el('button', 'gap takes', 'No opening title yet'); b.append(el('b', '', 'Add one')); b.onclick = () => { $('lookBtn').click(); $('titleText').focus(); }; L.append(b); }
+  if (S.match) { const m = S.match, b = el('button', 'gap takes', m.missing.length ? `Heard ${m.said} of your ${m.of} script lines` : 'Heard every line of your script'); if (m.missing.length) { b.append(el('b', '', 'See missing')); b.onclick = () => { const d = el('div'); m.missing.forEach(x => d.append(el('p', 'miss', x))); sheet(head("Script lines I didn't hear"), d, btn('Done', shut, 'go')); }; } else b.disabled = true; L.append(b); }
+  if (S.match) { const runs = []; S.words.forEach((w, i) => { if (!w.off) return; const p = S.words[i - 1]; if (p?.off && !!p.cut === !!w.cut) runs[runs.length - 1].push(w); else runs.push([w]); });
+    for (const on of [true, false]) { const R = runs.filter(r => !!r[0].cut === on && r.filter(w => /[a-z]/i.test(w.w)).length > 1), one = R.length === 1; if (!R.length) continue;
+      const b = el('button', 'gap takes', on ? `I cut ${one ? 'one part' : R.length + ' parts'} that ${one ? "isn't" : "aren't"} in your script` : `I kept ${one ? 'one change' : R.length + ' changes'} you made to your script`); b.append(el('b', '', on ? (one ? 'Put it back' : 'Put all back') : one ? 'Cut it' : 'Cut all')); b.onclick = () => edit(() => R.forEach(r => r.forEach(w => { if (on) delete w.cut; else w.cut = w.auto = 1; }))); L.append(b); } }
+  if (T.length) L.append(el('p', 'note', `You said ${T.length === 1 ? 'one line' : T.length + ' lines'} more than once. I kept ${S.match ? 'the take that fits your script best' : 'the last full take of each'}${T.some(t => t.why === 1) ? ', or the one where you look at the camera' : ''}${T.some(t => t.why === 2) ? ', or the one with only you in the picture' : ''}.`));
+  let prev = 0, clear = true, told = false, guest = false; const vs = versesOn() ? verses() : []; let vk = 0;
+  lines(S.words, i => first.has(i) || (kind(i) !== kind(i - 1) && (kind(i) + kind(i - 1)).includes('take')) || (!!S.words[i].off !== !!S.words[i - 1]?.off && !(S.words[i].cut && S.words[i - 1]?.cut))).forEach(l => {
+    const ws = S.words.slice(l.i, l.i + l.n), k = kind(l.i);
+    if (k.startsWith('take')) { prev = ws[ws.length - 1].b; clear = false; return; }
+    const all = ws.every(w => w.cut), aside = all && ws.every(w => w.auto);
+    if (clear && !aside && ws[0].a - prev > .3) L.append(gapRow(l.i, l.i ? 'Pause' : 'Quiet start'));
+    prev = ws[ws.length - 1].b; clear = !all;
+    const flip = () => edit(() => ws.forEach(w => { all ? delete w.cut : w.cut = 1; }));
+    if (aside) { const b = el('button', 'gap', `${ws.some(w => w.off) && ws.filter(w => /[a-z]/i.test(w.w)).length > 1 ? 'Not in your script, cut:' : 'Cut'} “${ws.map(wordOf).join(' ')}”`); b.append(el('b', '', 'Bring back')); b.onclick = flip; L.append(b); return; }
+    if (first.has(l.i)) { const t = first.get(l.i), b = el('button', 'gap takes', `${T[t].opts.length} takes, using ${T[t].pick === T[t].opts.length - 1 ? 'the last' : T[t].why === 2 ? 'the one with only you in it' : T[t].why ? 'the one with your eyes on the camera' : 'number ' + (T[t].pick + 1)}`); b.append(el('b', '', 'See takes')); b.onclick = () => takeSheet(t); L.append(b); }
+    if (ws[0].off && !told) L.append(el('p', 'offs', 'Not in your script, but it stays unless you cut it:')); told = !!ws[0].off;
+    for (; vk < vs.length && vs[vk].s < l.i + l.n; vk++) { const v = vs[vk]; if (v.off || v.e < l.i) continue; const b = el('button', 'gap takes', v.live ? `${v.text} on top` : `Reading ${v.text}?`); b.append(el('b', '', v.live ? 'Change' : 'Show it')); b.onclick = () => verseSheet(v.id); L.append(b); }
+    if (!all && ws.some(w => w.guest && !w.cut) && !guest) L.append(el('p', 'offs', 'Someone else is in the picture here. Keep it or cut it:')); guest = ws.some(w => w.guest) && !all;
+    const r = el('div', 'row' + (all ? ' gone' : '')), b = el('button', 'say');
+    ws.forEach((w, j) => { b.append(w.cut && !all ? el('s', '', wordOf(w)) : wordOf(w), j < ws.length - 1 ? ' ' : ''); });
+    b.setAttribute('aria-label', 'Fix this line: ' + ws.map(wordOf).join(' ')); b.onclick = () => lineSheet(l);
+    const c = el('button', '', all ? 'Bring back' : 'Cut'); c.onclick = flip;
+    r.append(b, c); L.append(r); rows.push({ r, i: l.i, n: l.n });
+  });
+  const n = S.words.length; if (clear && clip.dur - S.words[n - 1].b > .3) L.append(gapRow(n, 'Quiet end'));
+  L.scrollTop = top;
+}
+function gapRow(i, name) { const on = S.keep[i], b = el('button', 'gap', on ? `${name} is back in` : `${name} cut`); b.append(el('b', '', on ? 'Cut it' : 'Bring back')); b.onclick = () => edit(() => { on ? delete S.keep[i] : S.keep[i] = 1; }); return b; }
+
+// ---------- playing the cut version: two copies take turns, so the next piece is already waiting ----------
+const find = t => { let i = P.findIndex(p => t < p.o + p.n / FPS - 1e-6); return i < 0 ? P.length - 1 : i; };
+function cue(v, t) { if (IOS && v.readyState < 2 && t < .04) t = .04; if (Math.abs(v.currentTime - t) > .02) v.currentTime = t; } // an iPhone draws no picture until it is asked to move
+function go(t) {
+  if (!P.length) { at = 0; paint(); return; }
+  at = Math.max(0, Math.min(t, length(P) - .01)); k = find(at); const p = P[k], v = V[cur];
+  V[1 - cur].pause(); cue(v, p.s + at - p.o); v.classList.add('on'); V[1 - cur].classList.remove('on'); ready = -1; if (playing) { v.play().catch(stopPlay); next(); } paint();
+}
+function next() { const p = P[k + 1]; if (p) { V[1 - cur].pause(); cue(V[1 - cur], p.s); ready = k + 1; } }
+function loop() {
+  if (!playing) return; const p = P[k], v = V[cur];
+  if (!p) return stopPlay();
+  const t = v.currentTime; if (!v.seeking) at = Math.max(p.o, Math.min(p.o + t - p.s, p.o + p.n / FPS));
+  if (t >= p.s + p.n / FPS - .015 || v.ended) {
+    if (k + 1 >= P.length) { stopPlay(); go(0); return; }
+    if (ready !== k + 1) next();
+    const o = V[1 - cur]; k++; cur = 1 - cur; o.classList.add('on'); o.play().catch(stopPlay); v.classList.remove('on'); v.pause(); at = P[k].o; next();
+  }
+  paint(); requestAnimationFrame(loop);
+}
+// ---------- background music: off until he turns it on ----------
+let demo; const quiet = () => { if (demo) { demo.pause(); if (demo.src.startsWith('blob:')) URL.revokeObjectURL(demo.src); demo = null; } };
+let actx, tune, ownSong, tuneAt = 0; const songNow = () => { const m = S?.music; return m?.on ? m.id === 'own' ? ownSong ? 'own' : null : m.id || pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title) : null; };
+function hush() { if (tune) { try { tune.stop(); } catch { } tune = null; } }
+async function playTune() {
+  hush(); const id = songNow(); if (!id || !playing) return; const me = ++tuneAt, n = Math.round(length(P) * 48000);
+  try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const D = await bed(id, n, ownSong); if (me !== tuneAt || !playing) return;
+    const b = actx.createBuffer(2, n, 48000); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); const s = actx.createBufferSource(), g = actx.createGain(); s.buffer = b; g.gain.value = level(S.music.vol || 6); s.connect(g).connect(actx.destination); s.start(0, Math.min(at, length(P))); tune = s; } catch (e) { console.warn('no music', e?.message); }
+}
+function stopPlay() { playing = false; tuneAt++; hush(); for (const v of V) v.pause(); $('play').classList.remove('going'); $('play').setAttribute('aria-label', 'Play'); }
+let woken; function wakePlayers() {
+  if (!IOS || woken) return; woken = true; try { navigator.audioSession.type = 'playback'; } catch { } // plays with the side switch on silent, like any video app
+  const o = V[1 - cur], m = o.muted; o.muted = true; o.play().then(() => { if (!playing || V[cur] !== o) o.pause(); o.muted = m; }, () => { o.muted = m; });
+}
+$('play').onclick = () => {
+  if (playing) return stopPlay(); if (!P.length) return; wakePlayers(); playing = true; $('play').classList.add('going'); $('play').setAttribute('aria-label', 'Pause');
+  if (at >= length(P) - .05) at = 0; go(at); playTune(); requestAnimationFrame(loop);
+};
+$('seek').oninput = e => { stopPlay(); go(e.target.value / 1000 * length(P)); };
+// copied at preview size first, to be safe: some Safari versions have trouble coloring straight from a playing video
+let hold; function still(v) { const c = $('pic'), k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k); hold ||= document.createElement('canvas'); if (hold.width !== w || hold.height !== h) { hold.width = w; hold.height = h; } hold.getContext('2d').drawImage(v, 0, 0, w, h); return [hold, w, h]; }
+let painter, lit; function paint() {
+  const v = V[cur]; if (painter && v.readyState >= 2 && v.videoWidth) try { const [src, w, h] = IOS ? still(v) : [v, v.videoWidth, v.videoHeight]; painter(src, w, h, gradeNow(v.currentTime)); } catch { } $('stage').classList.toggle('flip', !!S.look?.flip);
+  const c = capCtx, w = $('cap').width, h = $('cap').height; c.clearRect(0, 0, w, h);
+  if (S.title) title(c, w, h, S.title, at);
+  verse(c, w, h, R, at, S.vs?.move, S.room);
+  if (S.captions) caption(c, w, h, G, at, S.middle);
+  if (document.activeElement !== $('seek') || playing) $('seek').value = length(P) ? at / length(P) * 1000 : 0;
+  const p = P[k]; let i = -1; if (p) { const src = p.s + at - p.o; for (let j = p.i0; j < p.i1; j++) if (S.words[j].a <= src + .02) i = j; }
+  const r = rows.find(r => i >= r.i && i < r.i + r.n)?.r;
+  if (r !== lit) { lit?.classList.remove('now'); r?.classList.add('now'); lit = r; if (playing) r?.scrollIntoView({ block: 'nearest' }); }
+}
+
+// ---------- sheets ----------
+function sheet(...kids) { $('sheet').replaceChildren(...kids); $('sheet').hidden = $('shade').hidden = false; $('sheet').scrollTop = 0; }
+const shut = () => { quiet(); $('sheet').querySelectorAll('video').forEach(v => { v.pause(); v.removeAttribute('src'); v.load(); }); $('sheet').hidden = $('shade').hidden = true; $('sheet').replaceChildren(); };
+$('shade').onclick = shut; addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
+const btn = (t, f, c = '') => { const b = el('button', c, t); b.onclick = f; return b; }, two = (...b) => { const d = el('div', 'two'); d.append(...b); return d; }, head = t => { const h = el('h2', '', t); h.id = 'sheetTitle'; return h; };
+
+function scriptSheet(inEdit) {
+  if (inEdit) stopPlay(); const t = document.createElement('textarea'); t.id = 'scriptText'; t.rows = 9; t.value = (inEdit && S.script) || LS.get('script') || ''; t.placeholder = 'Paste your script here'; t.setAttribute('aria-label', 'Your script');
+  const lab = el('label', '', 'Opening title'), ti = document.createElement('input'); ti.type = 'text'; ti.id = 'scriptTitle'; lab.htmlFor = 'scriptTitle'; let typed = (inEdit ? S.title : LS.get('title')) || ''; ti.value = typed; ti.oninput = () => { typed = ti.value; }; const tn = el('p');
+  const m = el('p'), tell = () => { const q = parseScript(t.value), n = q.lines.length; if (q.title && q.title !== tell.last) { ti.value = typed = tell.last = q.title; } tn.textContent = q.title ? 'This opens your video.' : n && !ti.value.trim() ? 'I found no title in your script. Type one above, or leave it empty for none.' : 'Leave it empty for no title.'; m.textContent = n ? `${n} spoken lines found. Titles, scene names and hashtags are skipped.` : 'Your titles, scene names and hashtags are skipped by themselves.'; }; t.oninput = tell; tell();
+  const paste = btn('Paste', async () => { try { t.value = window.Phone ? Phone.copied() : await navigator.clipboard.readText(); tell(); } catch { t.focus(); m.textContent = 'Hold your finger in the box, then tap Paste.'; } }), clear = btn('Clear', () => { t.value = ''; ti.value = typed = ''; tell(); });
+  sheet(head('Your script'), t, m, two(paste, clear), lab, ti, tn, btn(inEdit ? 'Match my video to it' : 'Done', () => {
+    LS.set('script', t.value); learn(t.value); const ttl = ti.value.trim(); LS.set('title', ttl); const p = parseScript(t.value); shut(); scriptLabel(); if (!inEdit) return;
+    if (p.lines.length) edit(() => { S.script = t.value; S.title = ttl; spell(S.words, names(), known); applyScript(S, p.lines, known); pickByEyes(S, use); guests(S, use); }); else if (S.match) edit(() => { S.title = ttl; delete S.match; delete S.script; for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } applyTakes(S, findTakes(S.words, known)); pickByEyes(S, use); guests(S, use); });
+  }, 'go'));
+}
+$('script').onclick = () => scriptSheet(true);
+function takeSheet(k) {
+  stopPlay(); const t = S.takes[k], v = document.createElement('video'); v.src = url; v.playsInline = true; v.preload = 'auto'; v.id = 'takeVid'; let end = 0;
+  v.currentTime = S.words[t.opts[t.pick][0]].a; v.ontimeupdate = () => { if (end && v.currentTime >= end) { v.pause(); end = 0; } };
+  const box = el('div', 'takelist');
+  t.opts.forEach((o, j) => {
+    const d = el('div', 'take' + (j === t.pick ? ' on' : '')), text = o.map(i => S.words[i].w).join(' ');
+    d.append(el('h3', '', `Take ${j + 1}${j === t.pick ? ', in your video' : ''}`), ...(t.eyes?.[j] != null ? [el('p', 'eye', t.eyes[j] > .6 ? 'Looking at the camera' : t.eyes[j] > .3 ? 'Looks away for a moment' : 'Looking away')] : []), el('p', '', text.length > 150 ? text.slice(0, 150) + '…' : text));
+    d.append(two(btn('Watch', () => { const a = S.words[o[0]], z = S.words[o[o.length - 1]]; end = z.b + .15; v.currentTime = Math.max(0, a.a - .1); v.play().catch(() => {}); }), j === t.pick ? btn('Using this', shut, 'plain') : btn('Use this one', () => { edit(() => use(S, k, j)); takeSheet(k); }, 'go'))); box.append(d);
+  });
+  sheet(head('Pick a take'), v, box, btn('Done', shut, 'full'));
+}
+function lineSheet(l, sel = -1) {
+  stopPlay(); const box = el('div', 'words'), ws = S.words.slice(l.i, l.i + l.n);
+  ws.forEach((w, j) => { const b = btn(wordOf(w), () => lineSheet(l, sel === j ? -1 : j), (w.cut ? 'cut ' : '') + (sel === j ? 'sel' : '')); b.setAttribute('aria-pressed', sel === j); box.append(b); });
+  const again = f => { edit(f); lineSheet(l, sel); };
+  const hear = () => { const f = ws.find(w => !w.cut), p = f && P.find(p => f.a < p.e && f.a >= p.s - .01); if (p) { go(p.o + Math.max(0, f.a - p.s)); $('play').click(); setTimeout(stopPlay, (ws[ws.length - 1].b - f.a) * 1000 + 250); } };
+  if (sel >= 0) {
+    const w = ws[sel], i = document.createElement('input'); i.type = 'text'; i.id = 'word'; i.value = w.w; i.autocapitalize = 'none'; i.setAttribute('aria-label', 'Caption word');
+    const ok = () => { const t = i.value.trim(); if (t && t !== w.w) edit(() => { w.w = t; }); lineSheet(l); }; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+    sheet(head('Fix this word'), box, i, two(btn(w.cut ? 'Bring word back' : 'Cut this word', () => { edit(() => { w.cut ? delete w.cut : w.cut = 1; }); lineSheet(l); }), btn('Save word', ok, 'go')));
+    return;
+  }
+  const a = ws[0], z = ws[ws.length - 1], lo = l.i ? S.words[l.i - 1].b : 0, hi = l.i + l.n < S.words.length ? S.words[l.i + l.n].a : clip.dur, st = .1;
+  sheet(head('Tap a word to fix or cut it'), box,
+    two(btn('Start sooner', () => again(() => { a.a = Math.max(lo, a.a - st); })), btn('Start later', () => again(() => { a.a = Math.min(a.b - .06, a.a + st); }))),
+    two(btn('End sooner', () => again(() => { z.b = Math.max(z.a + .06, z.b - st); })), btn('End later', () => again(() => { z.b = Math.min(hi, z.b + st); }))),
+    two(btn('Hear it', hear), btn('Done', shut, 'go')));
+}
+$('caps').onclick = () => {
+  stopPlay(); const box = $('sheet'), again = f => { const y = box.scrollTop; edit(f); $('caps').click(); box.scrollTop = y; };
+  const set = x => again(() => { S.type = { ...S.type, ...x }; remember(x); loadType(S.type).then(change); }), is = L => Object.entries(typeOf(L)).every(([k, v]) => S.type[k] === v);
+  const pick = which => { const g = el('div', 'fonts'); for (const n of Object.keys(FONTS)) { const b = btn(n, () => set({ [which]: n })); b.style.font = face(n, 20); b.setAttribute('aria-pressed', S.type[which] === n); g.append(b); } return g; };
+  const look = (n, L) => { const b = btn(n, () => again(() => { S.type = typeOf(L); S.look.style = L.style; remember(L); loadType(S.type).then(change); })); b.setAttribute('aria-pressed', is(L)); return b; };
+  const caps = btn('All capitals', () => set({ upper: !S.type.upper }), 'switch'); caps.setAttribute('aria-pressed', S.type.upper); caps.append(el('b', '', S.type.upper ? 'On' : 'Off'));
+  const lab = el('label', '', 'Names to spell right'), i = document.createElement('input'); i.type = 'text'; i.id = 'names'; lab.htmlFor = 'names'; i.value = setup.names; i.placeholder = 'Your brand, people, places'; i.autocapitalize = 'words'; i.onchange = () => { remember({ names: i.value }); edit(() => spell(S.words, names(), known)); };
+  sheet(head('Captions and fonts'), btn(S.captions ? 'Turn captions off' : 'Turn captions on', () => again(() => { S.captions = !S.captions; }), 'full'), el('p'),
+    el('label', '', 'Start from a look'), two(look('Standard', LOOKS.standard), look('Bold', LOOKS.bold)),
+    el('label', '', 'Caption font'), pick('cap'), el('label', '', 'Title font'), pick('ttl'), caps,
+    two(btn('Move higher', () => again(() => { S.middle = Math.max(.12, S.middle - .03); })), btn('Move lower', () => again(() => { S.middle = Math.min(.84, S.middle + .03); }))),
+    lab, i, el('p', '', 'Put a comma between names. Your fonts and names stay on this phone for next time.'), btn('Done', shut, 'go'));
+};
+const turn = () => { S.look.flip = !S.look.flip; LS.set('flip', S.look.flip ? '1' : '0'); }; $('flipBtn').onclick = () => edit(turn);
+let musicKind = null; // the genre he is looking at
+$('music').onclick = async () => {
+  stopPlay(); S.music ||= { on: false, vol: 6 }; const box = $('sheet'), again = f => { const y = box.scrollTop; edit(f); $('music').click(); box.scrollTop = y; }, m = S.music, now = songNow(), best = pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title);
+  ownSong ||= await (await E()).store('readonly', s => s.get('song')).catch(() => null) || null;
+  const sw = btn('Background music', () => quiet() || again(() => { S.music = { ...m, on: !m.on }; remember({ music: !m.on }); }), 'switch'); sw.setAttribute('aria-pressed', !!m.on); sw.append(el('b', '', m.on ? 'On' : 'Off'));
+  if (!m.on) return sheet(head('Music'), sw, el('p', '', 'Turn it on and I pick a song that fits what you say, at the same length as your video.'), btn('Done', shut, 'go'));
+  const list = el('div', 'songs'), row = (id, name, about) => { const b = btn(name, () => { const same = demo?.id === id; quiet(); if (now !== id || !S.music.id) again(() => { S.music = { ...S.music, id }; }); if (!same) { demo = new Audio(id === 'own' ? URL.createObjectURL(ownSong) : `./music/${id}.mp3`); demo.id = id; demo.volume = .6; demo.play().catch(() => {}); } }, 'song'); b.setAttribute('aria-pressed', now === id); b.append(el('span', '', about)); return b; };
+  if (demo && demo.id !== now) quiet();
+  const inKind = SONGS.find(s => s.id === now)?.kind || 'cinematic', shown = musicKind || inKind, kinds = el('div', 'kinds');
+  for (const k of KINDS) { const b = btn(k.name, () => { musicKind = k.id; quiet(); const y = box.scrollTop; $('music').click(); setTimeout(() => { box.scrollTop = y; }); }); b.setAttribute('aria-pressed', k.id === shown); kinds.append(b); }
+  for (const s of SONGS) if (s.kind === shown) list.append(row(s.id, s.name, s.about + (s.id === best ? ' Fits this video best.' : '')));
+  const using = SONGS.find(s => s.id === now), fits = SONGS.find(s => s.id === best);
+  const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.id = 'songFile'; f.accept = 'audio/*,.mp3,.m4a,.wav'; f.onchange = async () => { const x = f.files[0]; if (!x) return; try { await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await x.slice().arrayBuffer()); ownSong = x; (await E()).store('readwrite', s => s.put(x, 'song')).catch(() => {}); again(() => { S.music = { ...S.music, id: 'own' }; }); } catch { list.after(el('p', '', 'That song did not open. Pick an MP3, M4A or WAV file.')); } };
+  if (ownSong) list.append(row('own', 'My own song', ownSong.name || 'From your phone'));
+  const lab = el('label', '', 'Music volume'), v = document.createElement('input'); v.type = 'range'; v.min = 1; v.max = 10; v.step = 1; v.id = 'songVol'; lab.htmlFor = 'songVol'; v.value = m.vol || 6; v.onchange = () => again(() => { S.music = { ...S.music, vol: +v.value }; });
+  sheet(head('Music'), sw, el('p', '', `Now using: ${using ? using.name + (now === best ? ', which fits this video best.' : `. ${fits.name} fits this video best.`) : 'your own song.'} Tap a song to hear it, and tap it again to stop.`), kinds, list, btn(ownSong ? 'Pick a different song from my phone' : 'Use a song from my phone', () => f.click(), 'full'), f, el('p', '', using?.sung ? 'This song has real singers in it. Their license is free for business videos and asks for one credit line in your description. I give you a button to copy it after you save.' : using ? 'This song was made for this app, so no credit is needed.' : 'Make sure you have the right to use your own song.'), lab, v, two(btn('Hear it with my voice', () => { shut(); $('play').click(); }), btn('Done', shut, 'go')));
+};
+$('lookBtn').onclick = () => {
+  stopPlay(); const again = f => { edit(f); $('lookBtn').click(); }, sw = (name, on, f) => { const b = btn(name, () => again(f), 'switch'); b.setAttribute('aria-pressed', !!on); b.append(el('b', '', on ? 'On' : 'Off')); return b; }, l = S.look, d = S.light?.[l.cam] || {};
+  const lab = el('label', '', 'Opening title'), i = document.createElement('input'); i.type = 'text'; i.id = 'titleText'; lab.htmlFor = 'titleText'; i.value = S.title || ''; i.placeholder = 'Leave empty for no title'; i.onchange = () => { if (i.value.trim() !== (S.title || '')) { edit(() => { S.title = i.value.trim(); }); go(0); } };
+  const three = el('div', 'three'); for (const [v, t] of [['warm', 'Warm'], ['standard', 'Standard'], ['off', 'Off']]) { const b = btn(t, () => again(() => { l.style = v; remember({ style: v }); })); b.setAttribute('aria-pressed', l.style === v); three.append(b); }
+  const cam = el('p', '', l.cam === 'auto' ? `This looks like ${d.log ? 'flat log footage' : 'normal footage'}. Wrong? Tap the right one.` : `Treating this as ${l.cam === 'log' ? 'flat log footage' : 'normal footage'}.`), pickCam = v => () => again(() => { l.cam = v; });
+  const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.accept = '*/*'; f.onchange = async () => { try { const t = await f.files[0].text(); parseCube(t); await (await E()).store('readwrite', s => s.put(t, 'lut')); lutNow = undefined; S.light = null; shut(); $('workNote').textContent = 'Reading the light again'; show('work'); await look(await E()); show('edit'); edit(() => { S.look.cam = 'log'; }); } catch (e) { show('edit'); $('lookBtn').click(); $('sheet').prepend(el('p', '', /cube/.test(e.message) ? e.message : 'That file did not open. Pick the .cube file.')); } };
+  sheet(head('Title, color and sound'), lab, i, el('label', '', 'Color'), three, sw('Flip the picture', l.flip, turn), el('p', '', l.sawHat === 2 ? 'The lettering in this clip was backwards, so I turned the picture around.' : l.sawHat === 1 ? 'The lettering in this clip reads the right way.' : "I couldn't read any lettering in this clip, so check it yourself."), sw('Clean up my voice', S.voice, () => { S.voice = !S.voice; }),
+    el('p', '', 'You hear the cleaned voice in the saved video.'), cam, two(btn('Flat log', pickCam('log')), btn('Normal', pickCam('normal'))), ...(d.log || l.cam === 'log' ? [btn(lutNow ? "Using your camera's LUT. Change it" : "Add my camera's LUT file", () => f.click(), 'full'), f, el('p')] : []), btn('Done', shut, 'go'));
+};
+function verseSheet(id, note) {
+  stopPlay(); const v = verses().find(v => v.id === id); if (!v) return shut(); const r = R.find(x => x.id === id), again = (x, n) => { edit(() => fixVerse(id, x)); const q = R.find(x => x.id === id); if (q) go(q.o + .4); verseSheet(id, n); };
+  const lab = el('label', '', 'Verse on the screen'), i = document.createElement('input'); i.type = 'text'; i.id = 'verseText'; lab.htmlFor = 'verseText'; i.value = v.text; i.autocapitalize = 'words'; i.onchange = () => { const t = i.value.trim(), q = readRef(t); if (t && t !== v.text) again({ text: q ? refText(q) : t, yes: 1 }); };
+  const pick = v.live || !v.alt?.length ? [] : [el('p', '', 'More than one verse has these words. Tap the one you mean.'), (() => { const d = el('div', 'fonts'); for (const t of [v.was, ...v.alt]) d.append(btn(t, () => again({ text: t, yes: 1 }))); return d; })()];
+  sheet(head(v.live ? v.text : `Are you reading ${v.text}?`), el('p', '', '“' + S.words.slice(v.s, v.e + 1).filter(w => !w.cut).map(wordOf).join(' ') + '”'), ...pick, lab, i, ...(note ? [el('p', '', note)] : []),
+    ...(v.live ? [two(btn('Show sooner', () => again({ a: +((v.a || 0) - .2).toFixed(2) })), btn('Show later', () => again({ a: +((v.a || 0) + .2).toFixed(2) }))), two(btn('Hide sooner', () => again({ z: +((v.z || 0) - .2).toFixed(2) })), btn('Hide later', () => again({ z: +((v.z || 0) + .2).toFixed(2) }))), ...(r ? [btn('Watch it', () => { shut(); go(Math.max(0, r.o - .3)); $('play').click(); }, 'full'), el('p')] : [])] : []),
+    two(v.live ? btn('Take it off', () => { edit(() => { if (id[0] === '+') S.vs = { ...S.vs, add: S.vs.add.filter((_, k) => k !== +id.slice(1)) }; else fixVerse(id, { off: 1 }); }); shut(); }) : btn('Not a verse', () => { edit(() => fixVerse(id, { off: 1 })); shut(); }), v.live ? btn('Done', shut, 'go') : btn('Show it', () => again({ yes: 1 }), 'go')));
+}
+$('verses').onclick = () => {
+  stopPlay(); const again = f => { edit(f); $('verses').click(); }, on = versesOn(), all = on ? verses() : [], b0 = btn('Verses on top', () => again(() => { S.vs = { ...S.vs, on: !on }; remember({ verses: !on }); }), 'switch'); b0.setAttribute('aria-pressed', on); b0.append(el('b', '', on ? 'On' : 'Off'));
+  const box = el('div'); for (const v of all) { const b = el('button', 'gap takes', v.off ? `${v.text} is off` : v.live ? v.text : `Reading ${v.text}?`); b.append(el('b', '', v.off ? 'Put it back' : v.live ? 'Change' : 'Show it')); b.onclick = () => v.off ? again(() => fixVerse(v.id, { off: 0 })) : verseSheet(v.id); box.append(b); }
+  const p = P[k]; let here = -1; if (p) { const t = p.s + at - p.o; for (let j = p.i0; j < p.i1; j++) if (S.words[j].a <= t + .02) here = j; } const l = here < 0 ? null : lines(S.words).find(l => here >= l.i && here < l.i + l.n);
+  const lab = el('label', '', 'Add one yourself'), i = document.createElement('input'); i.type = 'text'; i.id = 'verseNew'; lab.htmlFor = 'verseNew'; i.placeholder = 'John 3:16'; i.autocapitalize = 'words'; const m = el('p', '', l ? `It shows while you say “${S.words.slice(l.i, l.i + l.n).map(wordOf).join(' ')}”. Move the video first to pick another line.` : 'Move the video to the line it belongs with first.');
+  sheet(head('Verses'), b0, el('p', '', !bible ? "The verse finder didn't load. Close this page, open it again, and check your connection." : !on ? 'No verse shows in this video.' : all.length ? 'I listen for scripture and show where it is from while you read it.' : 'I heard no scripture in this one.'), box, ...(on ? [el('p'), lab, i, m, two(btn('Add it', () => { const t = i.value.trim(), q = readRef(t); if (!t || !l) { m.textContent = 'Type a verse, like John 3:16.'; return; } again(() => { S.vs = { ...S.vs, add: [...(S.vs?.add || []), { s: l.i, e: l.i + l.n - 1, text: q ? refText(q) : t }] }; }); }), btn('Done', shut, 'go')), two(btn('Move all higher', () => again(() => { S.vs = { ...S.vs, move: +((S.vs?.move || 0) - .012).toFixed(3) }; })), btn('Move all lower', () => again(() => { S.vs = { ...S.vs, move: +((S.vs?.move || 0) + .012).toFixed(3) }; })))] : [btn('Done', shut, 'go')]));
+};
+$('ends').onclick = () => {
+  stopPlay(); const d = el('div'); d.id = 'trim'; const v = document.createElement('video'); v.src = url; v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const r = document.createElement('input'); r.type = 'range'; r.id = 'trimAt'; r.max = 1000; r.setAttribute('aria-label', 'Move through the whole clip'); r.value = S.trim[0] / clip.dur * 1000;
+  v.currentTime = S.trim[0]; const T = () => r.value / 1000 * clip.dur; r.oninput = () => { v.currentTime = T(); };
+  const m = el('p'), tell = () => { m.textContent = S.trim[0] < .05 && S.trim[1] > clip.dur - .05 ? 'Slide to a spot, then tap a button.' : `Using ${clock(S.trim[0])} to ${clock(S.trim[1])}.`; }; tell(); d.append(v, r, m);
+  sheet(head('Trim the ends'), d,
+    two(btn('Start here', () => { if (T() < S.trim[1] - .2) edit(() => { S.trim[0] = T(); }); tell(); }), btn('End here', () => { if (T() > S.trim[0] + .2) edit(() => { S.trim[1] = T(); }); tell(); })),
+    two(btn('Use it all', () => { edit(() => { S.trim = [0, clip.dur]; }); tell(); }), btn('Done', shut, 'go')));
+};
+
+// ---------- saving ----------
+$('save').onclick = async () => {
+  stopPlay(); saving = true; stopper = new AbortController(); busy = true; awake(true); finished = null; $('doneVid').removeAttribute('src'); $('doneVid').load(); const pic = el('canvas'), pc = pic.getContext('2d');
+  pic.width = W / 2; pic.height = H / 2; pc.fillRect(0, 0, pic.width, pic.height); show1(pic.captureStream(10)); bar(0); say('Making your video', "Keep this screen open until it's done."); show('work');
+  for (const v of V) { v.removeAttribute('src'); v.load(); } // free the phone's video reader
+  try {
+    const X = await E(); finished = await X.save(clip, P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, grade: S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: level(S.music.vol || 6) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
+    ready4();
+  } catch (e) { if (e?.name === 'AbortError') show('edit'); else trouble(e); }
+  for (const v of V) { v.src = url; v.load(); } ready = -1; show1(); busy = saving = false; awake(false);
+};
+function ready4() { $('credit').hidden = !(S && clip && SONGS.find(s => s.id === songNow())?.sung); $('credit').textContent = 'Copy the music credit'; if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = URL.createObjectURL(finished); $('doneVid').src = resultUrl; $('doneNote').textContent = 'Watch it here first if you like.'; $('more').hidden = !(S && clip); show('done'); }
+addEventListener('beforeunload', e => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+const nameIt = () => ((file?.name || 'My video').replace(/\.[^.]+$/, '').replace(/[^\w ]+/g, ' ').trim() || 'video') + ' edited.mp4';
+let dl; const inClaude = !!window.claude?.use; if (inClaude) window.claude.use('downloads').then(d => { dl = d; });
+// in the phone app the video goes to the gallery in small pieces, so a long one never has to fit in memory twice
+const pack = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(r.error); r.readAsDataURL(b); });
+async function toGallery(f, n) {
+  const step = 3 << 19, must = e => { if (e) throw Error(e); }; $('put').disabled = true;
+  try { must(Phone.begin(nameIt())); for (let a = 0; a < f.size; a += step) { must(Phone.add(await pack(f.slice(a, a + step)))); n.textContent = `Saving ${Math.min(100, Math.round((a + step) / f.size * 100))}%`; } must(Phone.end()); n.textContent = 'Saved. Look in your gallery, in the album named Video Editor.'; }
+  catch (e) { console.warn(e); Phone.drop(); n.textContent = 'That save did not go through. Check that your phone has room, then tap again.'; } finally { $('put').disabled = false; }
+}
+// on an iPhone the finished video goes out through Apple's own share list, which can put it in Photos
+async function toPhotos(f, n) {
+  const v = new File([f], nameIt(), { type: 'video/mp4' });
+  if (navigator.canShare?.({ files: [v] })) {
+    try { await navigator.share({ files: [v] }); n.textContent = 'If you tapped Save Video, it is in Photos now.'; return; }
+    catch (e) { if (e?.name === 'AbortError') { n.textContent = 'Not saved yet. Tap Save to phone, then tap Save Video.'; return; } console.warn(e); }
+  }
+  const a = document.createElement('a'); a.href = resultUrl; a.download = nameIt(); a.click(); n.textContent = 'Tap Download if Safari asks. The video goes to the Files app, in Downloads.';
+}
+$('put').onclick = async () => {
+  const n = $('doneNote'); if (IOS && !inClaude) return toPhotos(finished, n); if (window.Phone) return toGallery(finished, n);
+  if (inClaude) {
+    if (!dl) { n.textContent = 'Saving is not ready here yet. Open this page in Chrome on your phone and try again.'; dl = await window.claude.use('downloads'); if (!dl) return; }
+    try { await dl.save({ filename: nameIt(), data: finished }); n.textContent = 'Saved. Look in your Downloads folder.'; }
+    catch (e) { n.textContent = e?.code === 'declined' ? 'Not saved. Tap Save to phone when you want it.' : e?.code === 'host_unavailable' || e?.code === 'too_large' ? "The Claude app can't save this one. Open this page in Chrome on your phone instead." : 'That save did not go through. Wait a moment and tap again.'; }
+  } else { const a = document.createElement('a'); a.href = resultUrl; a.download = nameIt(); a.click(); n.textContent = 'Saved. Look in your Downloads folder.'; }
+};
+$('credit').onclick = async () => { let ok = false; try { await navigator.clipboard.writeText(CREDIT); ok = true; } catch { const t = el('textarea', '', CREDIT); document.body.append(t); t.select(); try { ok = document.execCommand('copy'); } catch { } t.remove(); } $('credit').textContent = ok ? 'Copied. Paste it in your description' : 'Copy did not work here'; $('doneNote').textContent = ok ? 'The music has real singers in it, and their license asks for this credit.' : CREDIT; };
+$('more').onclick = () => { $('doneVid').pause(); show('edit'); go(0); };
+$('fresh').onclick = () => { $('doneVid').pause(); S = clip = null; LS.del('last'); LS.del('script'); home(); };
+$('oopsBack').onclick = () => S && clip ? show('edit') : home();
+if (IOS) {
+  const own = matchMedia('(display-mode: standalone)').matches || navigator.standalone, inApp = !own && !/Safari\//.test(navigator.userAgent), old = !('AudioDecoder' in window && 'VideoEncoder' in window);
+  $('address').remove(); $('copy').remove(); $('chrome').hidden = !(inApp || old || !own);
+  $('chromeText').textContent = old ? 'This iPhone needs iOS 26 or newer. Open Settings, General, Software Update.' : inApp ? 'Open this page in Safari. Tap the menu here, then Open in Safari.' : 'Want it like an app? Tap Share, then Add to Home Screen.';
+  if (inApp || old) $('chrome').classList.add('loud'); if (old) { $('file').disabled = true; $('file').parentElement.style.opacity = .4; }
+  $('homeNote').textContent = 'Your video stays on this phone. The first time also downloads the speech part, so use Wi Fi.';
+}
+else if (!inClaude && !window.Phone) $('address').textContent = location.origin + location.pathname;
+if (window.Phone) {
+  $('chrome').hidden = true; $('homeNote').textContent = 'Your videos stay on this phone. Works with no internet.';
+  // the phone's own Back button: closes what is open, never drops a save
+  window.phoneBack = () => { if (!$('sheet').hidden) { shut(); return true; } if (!$('work').hidden) return true; if (!$('edit').hidden) { $('back').click(); return true; } if (!$('done').hidden) { $('oopsBack').click(); $('doneVid').pause(); return true; } if (!$('oops').hidden) { $('oopsBack').click(); return true; } return false; };
+  window.phoneAway = () => { if (!busy) { stopPlay(); quiet(); $('doneVid').pause(); } };
+}
+home();

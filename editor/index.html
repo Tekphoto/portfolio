@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; manifest-src 'self'">
+<meta charset="utf-8">
+<title>Phone video editor</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#191512">
+<link rel="stylesheet" href="./style.css">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="apple-touch-icon" href="./icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Video Editor">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<script type="importmap">{"imports":{"mediabunny":"./lib/mediabunny.min.mjs"}}</script>
+<meta name="robots" content="noindex">
+</head>
+<body>
+<main id="home" class="screen">
+  <div class="big">
+    <h1>Pick a video.<br>I'll cut the pauses and write the captions.</h1>
+  </div>
+  <div class="foot">
+    <div class="go picker"><span aria-hidden="true">Pick a video</span><input id="file" type="file" accept="video/*" aria-label="Pick a video"></div>
+    <button id="addScript" class="plain">Add my script</button>
+    <button id="resume" class="plain" hidden>Keep editing</button>
+    <label id="again" class="plain" for="file" hidden></label>
+    <button id="lastDone" class="plain" hidden>Open my last finished video</button>
+    <p id="homeNote">Your video stays on this phone. The first time also downloads the speech part, so use Wi Fi.</p>
+    <div id="chrome">
+      <p id="chromeText">Nothing opens? Use this page in Chrome.</p>
+      <button id="copy" class="plain">Copy the address</button>
+      <p id="address"></p>
+    </div>
+  </div>
+</main>
+
+<section id="work" class="screen" hidden aria-live="polite">
+  <div class="big">
+    <video id="workPic" muted loop playsinline></video>
+    <h1 id="workTitle">Opening your video</h1>
+    <div class="track" role="progressbar" aria-label="Progress"><i id="bar"></i></div>
+    <p id="workNote">Keep this screen open until it's done.</p>
+  </div>
+  <div class="foot"><button id="stop" class="plain">Stop</button></div>
+</section>
+
+<section id="edit" class="screen" hidden>
+  <header>
+    <button id="back" class="small">Back</button>
+    <b id="len"></b>
+    <button id="undo" class="small" disabled>Undo</button>
+  </header>
+  <div id="stageRow"><div id="stage">
+    <video id="v0" playsinline preload="auto"></video><video id="v1" playsinline preload="auto"></video>
+    <canvas id="pic"></canvas><canvas id="cap"></canvas>
+    <button id="play" aria-label="Play"><svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><path id="playIcon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
+  </div><button id="flipBtn" class="small">Flip</button></div>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Move through the video">
+  <div id="list"></div>
+  <nav>
+    <button id="script">Script</button>
+    <button id="ends">Trim ends</button>
+    <button id="verses">Verses</button>
+    <button id="caps">Captions</button>
+    <button id="lookBtn">Title and color</button>
+    <button id="music">Music</button>
+    <button id="save" class="go">Save video</button>
+  </nav>
+</section>
+
+<section id="done" class="screen" hidden>
+  <div class="big">
+    <video id="doneVid" controls playsinline></video>
+    <h1>Your video is ready.</h1>
+    <p id="doneNote"></p>
+  </div>
+  <div class="foot">
+    <button id="put" class="go">Save to phone</button>
+    <button id="credit" class="plain" hidden>Copy the music credit</button>
+    <button id="more" class="plain">Keep editing</button>
+    <button id="fresh" class="plain">Start a new video</button>
+  </div>
+</section>
+
+<section id="oops" class="screen" hidden role="alert">
+  <div class="big"><h1>That didn't work.</h1><p id="oopsText"></p></div>
+  <div class="foot"><button id="oopsBack" class="go">Go back</button></div>
+</section>
+
+<div id="shade" hidden></div>
+<div id="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
