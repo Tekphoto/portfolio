@@ -1,0 +1,27 @@
+Songs in the phone video editor
+
+Cinematic: First Light, The Valley, Far Shore, Quiet Harbor, Through the Fire, Kingdom Come
+Dreamy: Deep Calls, Holy Ground, Starlight, Open Sky, Upper Room, Still Waters
+Worship: Lift Him High, Bow Down
+Upbeat: Sunny Street, Running Free
+Epic trailer: Lion Roars, Walls Fall
+Lo fi: Late Night Psalm, Rainy Window
+Acoustic guitar: Front Porch, Cedar Trail
+Gospel piano: Sunday Best, Church Doors
+Chants: Stone Chapel, Evening Lamps
+
+Where they come from: written for this app on December 27, 2026, note by note in code. None is taken from a released song or an existing chant.
+Use: any video on YouTube, TikTok or anywhere else, business videos too.
+
+Songs with real singers, which ask for a credit line in the video's description
+The Valley, Through the Fire, Kingdom Come, Deep Calls, Holy Ground, Starlight, Open Sky, Upper Room, Still Waters, Lift Him High, Bow Down, Lion Roars, Walls Fall, Sunday Best, Church Doors, Stone Chapel, Evening Lamps
+Credit: Music: choir from VocalSet (Wilkins, Seetharaman, Wahl, Pardo 2018) and epic-choir by thepok, CC BY 4.0, changed. https://doi.org/10.5281/zenodo.1442513
+The other songs need no credit.
+
+Recordings inside them
+Singers: epic-choir by thepok, made from VocalSet: A Singing Voice Dataset (Julia Wilkins, Prem Seetharaman, Alison Wahl, Bryan Pardo, 2018, https://doi.org/10.5281/zenodo.1442513). 20 professional singers. Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/. Changed here: retuned, joined into phrases, layered, mixed with instruments and a hall sound. The authors don't endorse this app.
+Cello, violin and harp: VSCO 2 Community Edition by Sam Gossner, Versilian Studios. CC0 1.0, public domain. Taken from the npm packages @minicut/music-samples-1 and 2, version 1.0.0, and tiny-orchestra 0.2.0. CC0 text read in each package.
+Piano, guitars, drums, horns, organ and the other instruments: MuseScore General sound font 0.2.1. MIT license, parts public domain or CC0. License text read in the Debian package musescore-general-soundfont. Copyright S. Christian Collins, Michael Cowgill, Frank Wen and the others named there.
+All of these licenses allow business use. Licenses read December 27, 2026.
+
+Nobody can promise that a platform will never raise a claim by mistake.
