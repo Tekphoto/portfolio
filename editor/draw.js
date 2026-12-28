@@ -37,7 +37,7 @@ export function cover(sw, sh, W, H) { const k = Math.max(W / sw, H / sh), w = sw
 
 // One B roll picture. It fills the screen, or shows whole over a soft copy of itself. A still photo drifts closer, so it never looks frozen.
 let soft; export function roll(c, W, H, src, w, h, v, t) {
-  c.save(); c.imageSmoothingQuality = 'high'; const z = v.pic ? 1 + .07 * Math.max(0, Math.min(1, t / Math.max(1, v.e - v.o))) : 1;
+  c.save(); c.imageSmoothingQuality = 'high'; const z = v.pic ? 1 + .07 * Math.max(0, Math.min(1, t / Math.max(1, v.e - v.o))) : v.still && t > v.still ? 1 + Math.min(.12, .02 * (t - v.still)) : 1;
   if (v.fit === 'all') { soft ||= document.createElement('canvas'); soft.width = 27; soft.height = Math.round(27 * H / W); const x = soft.getContext('2d'); x.drawImage(src, ...cover(w, h, soft.width, soft.height)); c.drawImage(soft, 0, 0, W, H); c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(0, 0, W, H); const k = Math.min(W / w, H / h) * z; c.drawImage(src, (W - w * k) / 2, (H - h * k) / 2, w * k, h * k); }
   else { const [x, y, a, b] = cover(w, h, W * z, H * z); c.drawImage(src, x - W * (z - 1) / 2, y - H * (z - 1) / 2, a, b); }
   c.restore();

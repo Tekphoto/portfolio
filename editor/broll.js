@@ -40,13 +40,25 @@ export function placeAll(S, taken = []) {
   return out;
 }
 // When each one shows in the finished video, with no flash of a few frames before, between or after. "whole" leaves no gaps: every clip stays until the next one.
-export function rolls(S, P) {
+export function rolls(S, P, loop = true, here = () => true) {
   const W = S.words, end = length(P), B = S.broll, out = []; if (!B?.items?.length) return out;
   for (const v of B.items) {
     if (!v.src) continue; let o = null, e = 0; for (const p of P) for (let i = Math.max(p.i0, v.i0); i < p.i1 && i <= v.i1; i++) { const w = W[i]; if (w.cut) continue; o ??= Math.max(p.o, p.o + w.a - p.s); e = Math.min(p.o + p.n / FPS, p.o + w.b - p.s); }
-    if (o == null) continue; if (!B.whole && v.dur && !v.pic) e = Math.min(e, o + v.dur - .1); o = Math.max(0, o + (v.a || 0)); e = Math.min(end, Math.max(o + 1, e + .1 + (v.z || 0))); if (o < end - .2) out.push({ ...v, o, e });
+    if (o == null) continue; if (loop && !B.whole && v.dur && !v.pic) e = Math.min(e, o + v.dur - .1); o = Math.max(0, o + (v.a || 0)); e = Math.min(end, Math.max(o + 1, e + .1 + (v.z || 0))); if (o < end - .2) out.push({ ...v, o, e });
   }
-  out.sort((a, b) => a.o - b.o); out.forEach((v, i) => { const n = out[i + 1]; if (B.whole) { if (!i) v.o = 0; v.e = n ? n.o : end; } else { if (!i && v.o < .6) v.o = 0; if (n && v.e > n.o - .4) v.e = n.o; else if (!n && v.e > end - .4) v.e = end; } }); return out.filter(v => v.e - v.o > .2);
+  out.sort((a, b) => a.o - b.o); out.forEach((v, i) => { const n = out[i + 1]; if (B.whole) { if (!i) v.o = 0; v.e = n ? n.o : end; } else { if (!i && v.o < .6) v.o = 0; if (n && v.e > n.o - .4) v.e = n.o; else if (!n && v.e > end - .4) v.e = end; } }); const L = out.filter(v => v.e - v.o > .2); return loop ? L.map(v => ({ ...v, loop: 1 })) : once(L, here, B.whole);
+}
+// Every clip plays one time. When it runs out before its spot does: a little slower if that is enough, otherwise back to the face.
+// Where no face may show, the next clip kept for this spot takes over. With none left, the last picture drifts closer, like a photo.
+export function once(L, here = () => true, cover = false) {
+  const out = []; for (const v of L) {
+    if (v.pic || !v.dur) { out.push(v); continue; } const line = [v, ...(v.more || []).filter(here)]; let o = v.o;
+    for (let k = 0; k < line.length; k++) {
+      const c = line[k], long = c.pic ? 1e9 : c.dur - .05, left = v.e - o, one = { ...v, src: c.src, w: c.w, h: c.h, dur: c.dur, pic: c.pic || 0, film: c.film, more: undefined, o, e: v.e }, last = k === line.length - 1;
+      if (long >= left) { out.push(one); break; } if ((left - long < 1 && long / left > .65) || (last && cover)) { const rate = Math.max(.6, long / left); out.push({ ...one, rate, still: long / rate }); break; }
+      out.push({ ...one, e: o + long }); o += long;
+    }
+  } return out;
 }
 
 // ---------- words to look for ----------

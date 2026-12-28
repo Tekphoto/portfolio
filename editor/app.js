@@ -118,7 +118,7 @@ async function begin(f) {
     if (older) undo.push(JSON.stringify({ ...older, v: 6, type: older.type || typeOf(LOOKS.bold), look: older.look || S.look }));
     LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto' }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
     if (!S.seen || S.light?.v !== 2) { keep(); await look(X, sig); if (fresh) { pickByEyes(S, use); guests(S, use); } } show1();
-    await getRolls(X); if (!S.broll) { planRolls(); if (S.broll.items.length) await fillRolls(X, sig); } openEdit();
+    await getRolls(X); if (!S.broll) { planRolls(); if (S.broll.items.length) await fillRolls(X, sig); } else await topUp(X, sig); openEdit();
   } catch (e) { const X = await E().catch(() => null); X?.stopWorker(); show1(); trouble(e); }
   busy = false; awake(false);
 }
@@ -181,7 +181,7 @@ const verses = () => { const fix = S.vs?.fix || {}; return [...findAll().map(v =
 const fixVerse = (id, x) => { S.vs = { ...S.vs }; if (id[0] === '+') { S.vs.add = S.vs.add.map((v, k) => k === +id.slice(1) ? { ...v, ...x } : v); } else S.vs.fix = { ...S.vs.fix, [id]: { ...S.vs.fix?.[id], ...x } }; };
 const versesOn = () => S.vs?.on ?? setup.verses ?? true;
 function change() { // after every edit: work out the cut again and save it
-  setType(S.type); P = pieces(S, clip.dur); G = pages(S, P, measure(H), W * LOOK.side); R = versesOn() ? stamps(S, P, verses().filter(v => v.live), S.title ? TITLE + .1 : 0) : []; Q = B.rolls(S, P).filter(v => blobs.has(v.src)); keep();
+  setType(S.type); P = pieces(S, clip.dur); G = pages(S, P, measure(H), W * LOOK.side); R = versesOn() ? stamps(S, P, verses().filter(v => v.live), S.title ? TITLE + .1 : 0) : []; Q = B.rolls(S, P, loopOn(), v => blobs.has(v.src)).filter(v => blobs.has(v.src)); keep();
   $('len').textContent = `Now ${clock(length(P))}`; $('undo').disabled = !undo.length; $('save').disabled = !P.length; list(); paint();
 }
 function edit(fn) { undo.push(JSON.stringify(S)); if (undo.length > 60) undo.shift(); fn(); change(); go(Math.min(at, length(P))); }
@@ -289,7 +289,7 @@ let painter, lit; function paint() {
 const BV = [$('b0'), $('b1')], blobs = new Map(), has = v => !!v.src && blobs.has(v.src); let overs = '', pics = new Map();
 async function getRolls(X) {
   for (const x of blobs.values()) if (x.url) URL.revokeObjectURL(x.url); blobs.clear(); pics.clear(); overs = ''; for (const v of BV) { v.removeAttribute('src'); delete v.dataset.id; }
-  for (const v of S.broll?.items || []) if (v.src && !blobs.has(v.src)) { const b = await X.store('readonly', s => s.get(v.src)).catch(() => null); if (b) blobs.set(v.src, { blob: b, url: URL.createObjectURL(b) }); }
+  for (const v of S.broll?.items || []) for (const c of [v, ...(v.more || [])]) if (c.src && !blobs.has(c.src)) { const b = await X.store('readonly', s => s.get(c.src)).catch(() => null); if (b) blobs.set(c.src, { blob: b, url: URL.createObjectURL(b) }); }
   // clips of the last few edits are kept, older ones make room
   let sizes = []; try { sizes = JSON.parse(LS.get('rolls')) || []; } catch { } sizes = [file.size, ...sizes.filter(x => x !== file.size)].slice(0, 4); LS.set('rolls', JSON.stringify(sizes));
   for (const k of await X.store('readonly', s => s.getAllKeys()).catch(() => [])) if (/^roll \d+ /.test(k) && !sizes.includes(+k.split(' ')[1])) X.store('readwrite', s => s.delete(k)).catch(() => {});
@@ -300,9 +300,9 @@ function planRolls() { const old = S.broll?.items || [], c = B.placeCues(S, B.cu
 // The time the pictures should fit: what he set in the app, or wrote in the script. A script with Bible verses is about Bible times.
 const period = () => S.broll?.period ?? (periodOf(S.script) || (S.script && scriptRefs(S.script).refs.length ? 'Bible times' : '')), era = () => B.eraOf(period());
 const saidIn = v => S.words.slice(v.i0, v.i1 + 1).filter(w => !w.cut).map(wordOf).join(' '), lastsFor = v => { let t = 0; for (let i = v.i0; i <= v.i1; i++) { const w = S.words[i]; if (!w.cut) t += w.b - w.a + .08; } return t; };
-const findFor = (v, used) => B.guess(v, used, S.broll.whole, era(), saidIn(v), lastsFor(v)), usedNow = () => new Set(S.broll.items.flatMap(v => v.film ? [v.film.id + v.film.t] : []));
+const findFor = (v, used) => B.guess(v, used, S.broll.whole, era(), saidIn(v), lastsFor(v)), usedNow = () => new Set(S.broll.items.flatMap(v => [v, ...(v.more || [])].flatMap(c => c.film ? [c.film.id + c.film.t] : [])));
 const longOf = v => { const w = S.words, t = addAt(w[v.i1].a) === addAt(w[v.i0].a) && w[v.i1].b > w[v.i0].a ? w[v.i1].b - w[v.i0].a : lastsFor(v) + 1; return Math.min(14, Math.max(3, t + 1.5)); };
-async function putRoll(X, v, got, more) { const key = `roll ${file.size} ${fresh2()}`; await X.store('readwrite', s => s.put(got.blob, key)).catch(() => {}); blobs.set(key, { blob: got.blob, url: URL.createObjectURL(got.blob) }); Object.assign(v, { src: key, w: got.w, h: got.h, dur: got.dur, pic: got.pic || 0, fit: v.fit || 'fill' }, more); if (!more?.film) delete v.film; }
+async function putRoll(X, v, got, more) { const key = `roll ${file.size} ${fresh2()}`; await X.store('readwrite', s => s.put(got.blob, key)).catch(() => {}); blobs.set(key, { blob: got.blob, url: URL.createObjectURL(got.blob) }); Object.assign(v, { src: key, w: got.w, h: got.h, dur: got.dur, pic: got.pic || 0, fit: v.fit || 'fill' }, more); if (!more?.film) delete v.film; delete v.more; }
 // Nothing in the films that came with the editor: look at the sites he has a key for. For Bible times or old days only when he asks for another clip, because those sites are full of today.
 async function fromSites(X, v, used, sig, tick, asked) {
   const e = era(); if (!K.ready().length || (!asked && (e === 'b' || e === 'o'))) return false; const g = await K.guess(v, { used, era: e, said: saidIn(v), signal: sig }); if (!g) return false;
@@ -315,7 +315,10 @@ async function fillRolls(X, sig, only) {
     try { const g = findFor(v, used); if (!g) { if (await fromSites(X, v, used, sig, p => bar((n - 1 + p) / todo.length))) continue; v.none = 1; continue; } delete v.none; const got = await B.fetchFilm(X, g.f, g.t, longOf(v), p => bar((n - 1 + p) / todo.length), sig); await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } }); off = 0; }
     catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no clip for', v.q, e?.message); if (++off > 1 && !S.broll.items.some(has)) break; } // no connection: leave the spots open
   }
+  await topUp(X, sig);
 }
+// Off unless he turns it on: a clip that runs out never starts over. Kept for every next video.
+const loopOn = () => !!setup.loop;
 const rollAt = t => Q.find(v => t >= v.o - 1e-3 && t < v.e - 1e-3);
 function rollVideo(v) { let b = BV.find(b => b.dataset.id === v.src); if (!b) { const now = rollAt(at); b = BV.find(b => b.dataset.id !== now?.src) || BV[0]; b.dataset.id = v.src; b.src = blobs.get(v.src).url; b.onseeked = b.onloadeddata = () => { if (!playing) paint(); }; b.load(); } return b; }
 function paintRoll() {
@@ -323,8 +326,8 @@ function paintRoll() {
   if (v && v.src !== overs) { const i = Q.indexOf(v); if (!clip.video && i > 0 && Math.abs(Q[i - 1].e - v.o) < .01) ; else x.clearRect(0, 0, c.width, c.height); overs = v.src; }
   if (v?.pic) { let i = pics.get(v.src); if (!i) { i = new Image(); i.onload = () => { if (!playing) paint(); }; i.src = blobs.get(v.src).url; pics.set(v.src, i); } if (i.complete && i.naturalWidth) roll(x, c.width, c.height, i, v.w, v.h, v, at - v.o); for (const b of BV) if (!b.paused) b.pause(); }
   else if (v) {
-    const b = rollVideo(v), want = (at - v.o) % v.dur, gap = Math.abs(b.currentTime - want), off = Math.min(gap, v.dur - gap); for (const o of BV) if (o !== b && !o.paused) o.pause();
-    if (b.readyState) { if (playing) { if (off > .4 && !b.seeking) b.currentTime = want; if (b.paused) b.play().catch(() => {}); } else { if (!b.paused) b.pause(); if (off > .04 && !b.seeking) b.currentTime = want; } }
+    const b = rollVideo(v), want = v.loop ? (at - v.o) % v.dur : Math.min((at - v.o) * (v.rate || 1), v.dur - .04), over = !v.loop && want >= v.dur - .06, gap = Math.abs(b.currentTime - want), off = v.loop ? Math.min(gap, v.dur - gap) : gap; b.loop = !!v.loop; b.playbackRate = v.rate || 1; for (const o of BV) if (o !== b && !o.paused) o.pause();
+    if (b.readyState) { if (playing) { if (off > .4 && !b.seeking) b.currentTime = want; if (over) { if (!b.paused) b.pause(); } else if (b.paused) b.play().catch(() => {}); } else { if (!b.paused) b.pause(); if (off > .04 && !b.seeking) b.currentTime = want; } }
     if (b.readyState >= 2 && !(b.seeking && off > 1)) roll(x, c.width, c.height, b, v.w, v.h, v, at - v.o);
   }
   if (playing) { const n = Q.find(n => n.o > at && !n.pic && n !== v); if (n && n.o - at < 4 && !BV.some(b => b.dataset.id === n.src)) rollVideo(n); }
@@ -339,12 +342,23 @@ async function busyWith(text, note, f) {
   busy = false; awake(false); if (JSON.stringify(S) !== was) { undo.push(was); if (undo.length > 60) undo.shift(); } show('edit'); change(); return bad;
 }
 const seeRoll = v => { const q = Q.find(x => x.id === v.id); if (q) go(q.o + .05); };
+// Where clips cover the face and one is shorter than its spot, another one that fits the same words comes after it, so nothing plays twice. His own clips are left as he picked them.
+async function topUp(X, sig) {
+  if (loopOn() || !S.broll?.whole) return; const used = usedNow(), need = B.rolls(S, pieces(S, clip.dur)); let bad = 0;
+  for (const q of need) {
+    const v = S.broll.items.find(v => v.id === q.id), long = q.e - q.o; if (!v || v.pic || v.mine || !has(v)) continue; let sum = v.dur + (v.more || []).filter(has).reduce((a, c) => a + c.dur, 0);
+    for (let k = 0; k < 3 && !bad && long - sum > .1 && !(long - sum < 1 && sum / long > .65); k++) {
+      const ask = whole => B.guess(v, used, whole, era(), saidIn(v), long - sum), g = ask(false) || (long - sum > 3 ? ask(true) : null); if (!g) break; say('Finding B roll', 'One more clip, so nothing repeats.');
+      try { const c = {}; await putRoll(X, c, await B.fetchFilm(X, g.f, g.t, Math.min(14, Math.max(3, long - sum + .5)), bar, sig), { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } }); v.more = [...(v.more || []), c]; sum += c.dur; } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no second clip', e?.message); bad = 1; }
+    }
+  }
+}
 // He says this clip is wrong: it never comes back for this spot, and the next best one takes its place. With none left, his face stays.
 async function searchAgain(id) {
   let left = false, look2 = false; const bad = await busyWith('Looking for a better clip', period() ? `One that fits ${period()}.` : '', async (X, sig) => {
-    const v = S.broll.items.find(v => v.id === id); if (v.film) v.not = [...new Set([...(v.not || []), v.film.id + v.film.t])]; const used = usedNow(), g = findFor(v, used); if (!g && await fromSites(X, v, used, sig, bar, true)) { if (era() === 'b' || era() === 'o') look2 = true; return; }
+    const v = S.broll.items.find(v => v.id === id); if (v.film) v.not = [...new Set([...(v.not || []), v.film.id + v.film.t])]; const used = usedNow(), g = findFor(v, used); if (!g && await fromSites(X, v, used, sig, bar, true)) { await topUp(X, sig); if (era() === 'b' || era() === 'o') look2 = true; return; }
     if (!g) { left = true; delete v.src; delete v.film; delete v.name; delete v.mine; v.none = 1; return; }
-    const got = await B.fetchFilm(X, g.f, g.t, longOf(v), bar, sig); delete v.none; delete v.mine; delete v.name; await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } });
+    const got = await B.fetchFilm(X, g.f, g.t, longOf(v), bar, sig); delete v.none; delete v.mine; delete v.name; await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } }); await topUp(X, sig);
   });
   rollSheet(id, bad || (left ? `That clip is out. I have no other one that fits these words, so ${clip.video ? 'your face stays here' : 'this spot is open'}. Try other words, tap Look for more clips, or use your own.` : look2 ? `That clip is out. This one is from ${K.SITES[S.broll.items.find(v => v.id === id).film.site].name}, so look closely that nothing modern shows.` : 'That clip is out. Here is another one.'));
 }
@@ -353,7 +367,7 @@ function rollSheet(id, note) {
   const own = fromPhone(async ([f]) => { if (!isPic(f)) return ownSheet(id, f); const bad = await busyWith('Getting your photo ready', '', async X => putRoll(X, me(), await X.still(f), { name: f.name, mine: 1 })); rollSheet(id, bad); });
   const lab = el('label', '', 'What should it show?'), i = document.createElement('input'); i.type = 'text'; i.id = 'rollQ'; lab.htmlFor = 'rollQ'; i.value = v.q || ''; i.placeholder = 'Storm at sea'; const q = () => { const t = i.value.trim(); if (t !== (v.q || '')) edit(() => { me().q = t; }); return t; }; i.onchange = q;
   // a small moving picture of the clip, because the sheet covers the big one
-  const line = el('p', '', '“' + saidIn(v) + '”'), top = el('div', has(v) ? 'see' : ''), words = el('div'); if (has(v)) { const m = document.createElement(v.pic ? 'img' : 'video'); if (!v.pic) { m.muted = m.loop = m.autoplay = m.playsInline = true; m.setAttribute('aria-label', 'The clip that shows here'); } else m.alt = 'The photo that shows here'; m.src = blobs.get(v.src).url; if (v.fit === 'all') m.style.objectFit = 'contain'; top.append(m); }
+  const line = el('p', '', '“' + saidIn(v) + '”'), top = el('div', has(v) ? 'see' : ''), words = el('div'); if (has(v)) { const m = document.createElement(v.pic ? 'img' : 'video'); if (!v.pic) { m.muted = m.autoplay = m.playsInline = true; m.loop = loopOn(); m.setAttribute('aria-label', 'The clip that shows here'); } else m.alt = 'The photo that shows here'; m.src = blobs.get(v.src).url; if (v.fit === 'all') m.style.objectFit = 'contain'; top.append(m); }
   words.append(line, ...(note ? [el('p', '', note)] : []), ...(has(v) ? [el('p', '', v.film ? `Now showing ${v.film.title}${v.film.year ? ', ' + v.film.year : ''}. ${rights(v.film)}.` : 'Now showing your own clip.')] : [])); top.append(words);
   sheet(head('B roll here'), top,
     ...(has(v) ? [btn('Wrong clip? Search again', () => { q(); searchAgain(id); }, 'full go'), el('p')] : [el('p', '', B.clash(v.q || '', saidIn(v)) && v.none ? `These words are not about ${v.q}, so ${clip.video ? 'I kept your face' : 'I left this open'}. You can still pick a clip.` : v.none ? `No clip fits these words${period() ? ` and ${period()}` : ''}, so ${clip.video ? 'your face stays' : 'this spot is open'}.` : 'No clip here yet.')]), lab, i,
@@ -395,7 +409,7 @@ function keySheet(note) {
     return [lab, i, m, two(btn('Paste', async () => { try { save(window.Phone ? Phone.copied() : await navigator.clipboard.readText()); } catch { i.focus(); m.textContent = 'Hold your finger in the box, then tap Paste.'; } }), btn('Check it', () => save(i.value))), how, a]; };
   sheet(head('Pexels and Pixabay'), el('p', '', 'Two sites with free clips. Each one asks you for your own key, which is free. The keys stay on this phone.'), ...part('pexels'), ...part('pixabay'), btn('Done', () => $('broll').click(), 'full go'));
 }
-const credits = () => [...new Map(S.broll.items.filter(v => has(v) && v.film).map(v => [v.film.id, v.film])).values()].map(f => `${f.title}${f.year ? ', ' + f.year : ''}. ${rights(f)}. ${pageOf(f)}`);
+const credits = () => [...new Map(S.broll.items.flatMap(v => [v, ...(v.more || [])]).filter(v => has(v) && v.film).map(v => [v.film.id, v.film])).values()].map(f => `${f.title}${f.year ? ', ' + f.year : ''}. ${rights(f)}. ${pageOf(f)}`);
 // where he writes the time period
 function when(again) {
   const lab = el('label', '', 'Time period for the pictures'), i = document.createElement('input'); i.type = 'text'; i.id = 'rollWhen'; lab.htmlFor = 'rollWhen'; i.value = period(); i.placeholder = 'Bible times';
@@ -406,10 +420,11 @@ function when(again) {
 $('broll').onclick = () => {
   stopPlay(); S.broll ||= { whole: !clip.video, items: [] }; const I = S.broll.items, open = I.filter(v => !has(v)), asks = B.cues(S.script).length, again = f => { edit(f); $('broll').click(); }, whole = S.broll.whole, note = el('p');
   const sw = btn(clip.video ? 'Cover the whole video' : 'Clips stay until the next one', () => again(() => { S.broll = { ...S.broll, whole: !whole }; if (!whole) planRolls(); else if (clip.video) S.broll.items = S.broll.items.filter(has); }), 'switch'); sw.setAttribute('aria-pressed', whole); sw.append(el('b', '', whole ? 'On' : 'Off'));
+  const sl = btn('Loop clips', async () => { remember({ loop: !setup.loop }); change(); if (S.broll.whole && !loopOn()) await busyWith('Finding B roll', 'One more clip where one is too short.', topUp); $('broll').click(); }, 'switch'); sl.id = 'loopClips'; sl.setAttribute('aria-pressed', loopOn()); sl.append(el('b', '', loopOn() ? 'On' : 'Off')); const slText = el('p', '', loopOn() ? 'A clip that is too short starts over until its words end.' : whole ? 'Each clip plays once, and then another one takes over.' : clip.video ? 'Each clip plays once, and then your face comes back.' : 'Each clip plays once.');
   const many = fromPhone(async F => { const bad = await busyWith('Getting your clips ready', 'Just the parts that show.', async (X, sig) => { let T = S.broll.items.filter(v => !has(v)); if (!T.length) T = S.broll.items; let n = 0; for (const v of T) { const f = F[n % F.length], lap = Math.floor(n / F.length); if (lap && !S.broll.whole) break; say(`Getting your clips ready, ${n + 1} of ${S.broll.whole ? T.length : Math.min(T.length, F.length)}`); const len = longOf(v); let got; if (isPic(f)) got = await X.still(f); else { const d = (await X.openClip(f)).dur; got = await X.snip(f, d > len * (lap + 1) ? len * lap : 0, Math.min(len, d), bar, sig); } await putRoll(X, v, got, { name: f.name, mine: 1 }); n++; } }); $('broll').click(); if (bad) $('sheet').insertBefore(el('p', '', bad), $('sheet').children[1]); }, true);
   const box = el('div'); for (const v of I) { const b = el('button', 'gap takes', (has(v) ? '' : 'Open: ') + (v.film?.title || (has(v) && v.name) || v.q || 'your pick')); b.append(el('b', '', has(v) ? 'Change' : 'Pick a clip')); b.onclick = () => rollSheet(v.id); box.append(b); }
   const C = credits(), copy = btn('Copy the list of clips', async () => { try { await navigator.clipboard.writeText(C.join('\n')); copy.textContent = 'Copied'; } catch { const t = el('textarea', '', C.join('\n')); t.rows = 6; copy.replaceWith(t); t.select(); } }, 'full');
-  sheet(head('B roll'), el('p', '', I.length ? `${I.length - open.length} of ${I.length} spots have a clip.` : 'In your script, write what to show, like [B roll: storm at sea], right before the line it goes with. Or tap a line and add a clip there.'), sw, ...when(again), note,
+  sheet(head('B roll'), el('p', '', I.length ? `${I.length - open.length} of ${I.length} spots have a clip.` : 'In your script, write what to show, like [B roll: storm at sea], right before the line it goes with. Or tap a line and add a clip there.'), sw, sl, slText, ...when(again), note,
     ...(asks && !I.some(v => !v.mine) ? [btn(`Place the ${asks === 1 ? 'one' : asks} my script asks for`, () => again(planRolls), 'full'), el('p')] : []),
     ...(open.length ? [btn('Find clips for the open spots', async () => { const bad = await busyWith('Finding B roll', '', fillRolls); $('broll').click(); const left = S.broll.items.filter(v => !has(v)).length; if (bad || left) $('sheet').insertBefore(el('p', '', bad || `${left} ${left === 1 ? 'spot has' : 'spots have'} no clip that fits the words${period() ? ' and the time period' : ''}, so your face stays there.`), $('sheet').children[2]); }, 'full go'), el('p')] : []),
     ...(I.length ? [btn(open.length ? 'Fill them with clips from my phone' : 'Swap them for clips from my phone', () => many.click(), 'full'), many, el('p')] : []), box,

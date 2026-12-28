@@ -227,7 +227,7 @@ function overlay(list, W, H) {
   let now = null, img = null, it = null, input = null; const at = t => list.find(v => t >= v.o - 1e-6 && t < v.e - 1e-6);
   const close = async () => { img?.close?.(); img = null; await it?.return?.(); it = null; input?.dispose?.(); input = null; now = null; };
   const open = async v => { await close(); now = v; if (v.pic) img = await createImageBitmap(v.blob); else { input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(v.blob) }); const tr = await input.getPrimaryVideoTrack(); v.sink = new M.VideoSampleSink(tr); it = turn(v); } };
-  const turn = v => v.sink.samplesAtTimestamps((function* () { const N = Math.max(1, Math.round(v.dur * FPS)); for (let i = 0; i < N; i++) yield (i + .5) / FPS; })())[Symbol.asyncIterator]();
+  const turn = v => v.sink.samplesAtTimestamps((function* () { const N = v.loop ? Math.max(1, Math.round(v.dur * FPS)) : Math.ceil((v.e - v.o) * FPS) + 3; for (let i = 0; i < N; i++) yield v.loop ? (i + .5) / FPS : Math.min((i + .5) / FPS * (v.rate || 1), v.dur - .5 / FPS); })())[Symbol.asyncIterator]();
   return { at, close, draw: async (c, t) => {
     const v = at(t); if (!v) return; if (v !== now) await open(v); if (v.pic) return roll(c, W, H, img, v.w, v.h, v, t - v.o);
     let q = await it.next(); if (q.done || !q.value) { it = turn(v); q = await it.next(); } if (!q.value) return; const f = q.value.toVideoFrame(); try { roll(c, W, H, f, v.w, v.h, v, t - v.o); } finally { f.close(); q.value.close(); }
