@@ -109,7 +109,7 @@ async function begin(f, made) {
   bar(0); say('Opening your video', "Keep this screen open until it's done."); show('work');
   try {
     const X = await E(); let fresh = 0, redo = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); if (made && !made.more) show1(); else if (clip.video) { const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5); } else { $('workTitle').textContent = 'Opening your recording'; show1(); }
-    const old = await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
+    const old = made?.words || made?.guess ? null : await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
     if (old?.words && !older) { S = old; if (!S.takes) fresh = 1; else if (!(S.v >= 6)) { redo = JSON.stringify({ ...S, v: 6 }); S.words = await recheck(S.words, clip.dur, async () => [], known); S.v = 6; S.again = 1; } }
     else if (made?.words) { autoBtn(true); S = { v: 6, words: made.words, keep: {}, trim: [0, clip.dur], captions: true, middle: .64, takes: [], made: 1, silent: 1, voice: false, script: LS.get('script') }; fresh = 2; }
     else {
@@ -265,6 +265,7 @@ function list() {
   if (S.lost) L.append(el('p', 'note', 'A clip you added is no longer on this phone, so I took it out. Add it again to bring it back.'));
   if (S.deaf) { const b = el('button', 'gap takes', 'The listening part did not fit on this phone. I cut the pauses, but there are no captions and repeated lines stay in'); b.append(el('b', '', 'Try again')); b.onclick = async () => { const f = file; LS.del(keyOf(f)); await (await E()).store('readwrite', s => s.delete(keyOf(f))).catch(() => {}); begin(f); }; L.append(b); }
   if (S.again) L.append(el('p', 'note', S.again === 2 ? 'I matched this clip to your script. Undo brings your earlier edit back.' : 'I went over this clip again and changed the cut. Undo brings your earlier edit back.'));
+  if (S.silent) { const b = el('button', 'gap takes', 'This video has no voice'); b.append(el('b', '', 'Add a voice')); b.onclick = () => { stopPlay(); addVoice(); }; L.append(b); }
   { const n = fixes().filter(f => f.on && f.n).reduce((a, f) => a + f.n, 0), b = el('button', 'gap takes', n ? `I made ${n} fixes` : 'My fixes are off'); b.append(el('b', '', 'See or undo')); b.onclick = () => $('fixes').click(); L.append(b); }
   if (S.match?.missing.length) { const m = S.match, b = el('button', 'gap takes', `Heard ${m.said} of your ${m.of} script lines`); { b.append(el('b', '', 'See missing')); b.onclick = () => { const d = el('div'); m.missing.forEach(x => d.append(el('p', 'miss', x))); sheet(head("Script lines I didn't hear"), d, el('p', '', 'You can film them now and add that clip.'), two(btn('Add a clip', () => $('addBtn').click()), btn('Done', shut, 'go'))); }; } L.append(b); }
   let prev = 0, clear = true, told = false, guest = false, inClip = null; const vs = versesOn() ? verses() : []; let vk = 0, bk = 0; const bs = [...(S.broll?.items || [])].sort((a, b) => a.i0 - b.i0);
@@ -587,22 +588,33 @@ async function shotSheet() {
   const pick = picker('Pick the shots I filmed', 'video/*', 'go', false, true); sheet(head('Your shots'), left, box, el('p'), pick, el('p', '', 'Pick them all at once. I put them in the order of your script.'), btn('Back', filmNow, 'full'));
 }
 // No filming: the lines of the script become the captions, over B roll. A voice can read them, if he turns that on.
-let myClips = [];
+let myClips = [], lastClips = [];
 function makeSheet() {
   stopPlay(); const n = parseScript(LS.get('script')).lines.length, on = (id, name, note, key) => { const b = btn(name, () => { remember({ [key]: !setup[key] }); makeSheet(); }, 'switch'); b.id = id; b.setAttribute('aria-pressed', !!setup[key]); b.append(el('b', '', setup[key] ? 'On' : 'Off')); return [b, el('p', '', note)]; };
-  const pick = fromPhone(F => { myClips = F; makeSheet(); }, true), names = ['Michael', 'George', 'Heart', 'Emma'], about = ['American man', 'British man', 'American woman', 'British woman'], kinds = el('div', 'fonts');
-  if (setup.read) names.forEach((x, i) => { const b = btn(x, () => { remember({ who: i }); quiet(); demo = new Audio(`./lib/hear-${x.toLowerCase()}.mp3`); demo.play().catch(() => {}); makeSheet(); }); b.setAttribute('aria-pressed', (setup.who || 0) === i); b.append(el('i', '', about[i])); kinds.append(b); });
-  sheet(head('Make it without filming'), el('p', '', 'Your words become the captions, over B roll that fits them.'),
+  const pick = fromPhone(F => { myClips = F; makeSheet(); }, true), names = ['Michael', 'George', 'Heart', 'Emma'], about = ['American man', 'British man', 'American woman', 'British woman'], kinds = el('div', 'fonts'), way = el('div', 'fonts'), tip = el('p', '', setup.read ? `Tap a voice to hear it.${window.Phone ? '' : ' The first time it downloads 95 MB, so use Wi Fi.'}` : 'Your words show on the screen and nobody talks.'); tip.id = 'voiceNote';
+  for (const [id, name, note, v] of [['noVoice', 'Captions only', 'No voice', false], ['withVoice', 'With a voice', 'A free voice reads it', true]]) { const b = btn(name, () => { quiet(); remember({ read: v }); makeSheet(); }); b.id = id; b.setAttribute('aria-pressed', !!setup.read === v); b.append(el('i', '', note)); way.append(b); }
+  if (setup.read) names.forEach((x, i) => { const b = btn(x, () => { remember({ who: i }); quiet(); demo = new Audio(`./lib/hear-${x.toLowerCase()}.mp3`); demo.play().catch(() => { const w = $('voiceNote'); if (w) w.textContent = "I couldn't play that sample. The voice still works when I make your video."; }); makeSheet(); }); b.setAttribute('aria-pressed', (setup.who || 0) === i); b.append(el('i', '', about[i])); kinds.append(b); });
+  sheet(head('Make it without filming'), el('p', '', 'Your words become the captions, over B roll that fits them.'), way, tip, ...(setup.read ? [kinds] : []),
     btn(myClips.length ? `${myClips.length === 1 ? 'One clip' : myClips.length + ' clips'} of yours picked` : 'Use my own clips and photos', () => pick.click(), 'full'), pick, el('p', '', myClips.length ? 'They go in first, in the order you picked them. I find clips for the rest.' : "Skip this and I'll find all the clips."),
-    ...on('makeMusic', 'Music', 'I pick a song that fits your words.', 'music'), ...on('makeRead', 'Read it out loud', setup.read ? `Tap a voice to hear it.${window.Phone ? '' : ' The first time it downloads 95 MB, so use Wi Fi.'}` : 'A free voice reads your script.', 'read'), ...(setup.read ? [kinds] : []),
-    two(btn('Back', () => { quiet(); nextStep(n); }), btn('Make my video', () => { quiet(); shut(); makeVideo(myClips); myClips = []; }, 'go')));
+    ...on('makeMusic', 'Music', 'I pick a song that fits your words.', 'music'),
+    two(btn('Back', () => { quiet(); S && $('home').hidden ? shut() : nextStep(n); }), btn(setup.read ? 'Make it with voice' : 'Make it, no voice', () => { quiet(); shut(); makeVideo(myClips); myClips = []; }, 'go')));
+}
+// He made it with captions only and wants it read out loud after all
+const addVoice = () => { myClips = lastClips; remember({ read: true }); makeSheet(); };
+// The voice stopped. Say so, and never leave him with nothing.
+function voiceOff(why, clips) {
+  show('home'); sheet(head('The voice stopped'), el('p', '', why), el('p', '', 'I can try it again, or make the video with captions only.'), btn('Try the voice again', () => { shut(); remember({ read: true }); makeVideo(clips); }, 'go'), el('p'), btn('Captions only', () => { shut(); remember({ read: false }); makeVideo(clips); }, 'full'), el('p'), btn('Close', shut, 'full'));
 }
 async function makeVideo(clips) {
+  lastClips = clips;
   const L = parseScript(LS.get('script')).lines, title = (LS.get('title') || parseScript(LS.get('script')).title || 'My script').replace(/[^\w ']/g, ''); let made, sound;
   stopper = new AbortController(); const sig = stopper.signal; busy = true; awake(true); bar(0); show1(); say(setup.read ? 'Reading your script' : 'Timing your captions', "Keep this screen open until it's done."); show('work'); autoBtn(true);
   try {
     const Y = await import('./made.js'), X = await E();
-    if (setup.read) { const V = await import('./speak.js'), r = await V.speak(L.map(l => l.join(' ')), { who: setup.who || 0, signal: sig, store: X.store, tick: (k, p) => { say(k === 'download' ? 'Getting the voice. Only this once.' : k === 'start' ? 'Waking up the voice' : 'Reading your script'); bar(p); } }); sound = V.wav(r.sound); made = { guess: Y.along(L, r.at), clips }; }
+    if (setup.read) try {
+      const V = await import('./speak.js'), one = !!LS.get('voiceTry'); LS.set('voiceTry', 1); // still there next time: the phone closed the page while the voice was working, so then it reads with less at once
+      const r = await V.speak(L.map(l => l.join(' ')), { who: setup.who || 0, one, signal: sig, store: X.store, tick: (k, p) => { say(k === 'download' ? 'Getting the voice. Only this once.' : k === 'start' ? 'Waking up the voice' : 'Reading your script', k === 'read' ? "Keep this screen open until it's done." : 'This can take a minute. Keep this screen open.'); bar(p); } }); LS.del('voiceTry'); sound = V.wav(r.sound); made = { guess: Y.along(L, r.at), clips };
+    } catch (e) { LS.del('voiceTry'); if (e?.name === 'AbortError') throw e; console.error(e); autoBtn(false); busy = false; awake(false); return voiceOff(/fetch|network/i.test(e?.message) ? 'The connection dropped while the voice was coming in.' : e?.message || 'It did not work on this phone.', clips); }
     else { const w = Y.pace(L); sound = Y.silence(w.dur); made = { words: w.words, clips }; }
     const f = new File([sound], `${title}.wav`, { type: 'audio/wav' }); await X.store('readwrite', s => s.put(new Blob([sound], { type: 'audio/wav' }), 'made')).catch(() => {}); sig.throwIfAborted(); await begin(f, made);
   } catch (e) { autoBtn(false); busy = false; awake(false); trouble(e); }
@@ -740,7 +752,7 @@ function postText() {
   if (!S || !clip) return ''; const tags = [...new Set((S.script || '').match(/#\w+/g) || [])].join(' '), v = [...new Set(R.map(r => r.text))].join(', ');
   return [[S.madeTitle ? '' : S.title, v].filter(Boolean).join('\n'), tags, SONGS.find(s => s.id === songNow())?.sung ? CREDIT : ''].filter(Boolean).join('\n\n');
 }
-function ready4() { $('credit').hidden = !postText(); $('credit').textContent = 'Copy the words for my post'; $('put').textContent = IOS && navigator.canShare ? 'Save or post it' : 'Save to phone'; $('put').hidden = false; $('posts').hidden = true; sent = false; if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = URL.createObjectURL(finished); $('doneVid').src = resultUrl; $('doneNote').textContent = S && clip ? fixedText() : 'Watch it here first if you like.'; $('more').hidden = !(S && clip); show('done'); }
+function ready4() { $('credit').hidden = !postText(); $('credit').textContent = 'Copy the words for my post'; $('put').textContent = IOS && navigator.canShare ? 'Save or post it' : 'Save to phone'; $('put').hidden = false; $('posts').hidden = true; sent = false; if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = URL.createObjectURL(finished); $('doneVid').src = resultUrl; $('doneNote').textContent = S && clip ? fixedText() : 'Watch it here first if you like.'; $('more').hidden = !(S && clip); $('voiceAdd').hidden = !(S && clip && S.silent); if (S?.silent) $('doneNote').textContent += ' It has captions and no voice.'; show('done'); }
 addEventListener('beforeunload', e => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
 let rawName = ''; const nameIt = () => rawName || ((file?.name || 'My video').replace(/\.[^.]+$/, '').replace(/[^\w ]+/g, ' ').trim() || 'video') + ' edited.mp4';
 let dl; const inClaude = !!window.claude?.use; if (inClaude) window.claude.use('downloads').then(d => { dl = d; });
@@ -789,3 +801,5 @@ if (window.Phone) {
   window.phoneAway = () => { if (!busy) { stopPlay(); quiet(); $('doneVid').pause(); } };
 }
 home();
+$('voiceAdd').onclick = () => { $('doneVid').pause(); addVoice(); };
+if (LS.get('voiceTry') && LS.get('script')) voiceOff('Your phone closed the voice before it was done. The next try uses less of your phone.', []);

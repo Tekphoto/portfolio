@@ -19,20 +19,20 @@ async function model(store, tick) {
 // quiet at both ends of a breath goes, so the pauses between them are the same everywhere
 function trim(a) { const W = 240, th = .006; let s = 0, e = a.length; const loud = i => { let m = 0; for (let k = i; k < Math.min(i + W, a.length); k++) m = Math.max(m, Math.abs(a[k])); return m > th; }; while (s < a.length && !loud(s)) s += W; while (e > s && !loud(Math.max(0, e - W))) e -= W; return a.subarray(Math.max(0, s - 720), Math.min(a.length, e + 1440)); }
 export function wav(a, rate = SR) { const b = new DataView(new ArrayBuffer(44 + a.length * 2)), t = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0))); t(0, 'RIFF'); b.setUint32(4, 36 + a.length * 2, true); t(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); t(36, 'data'); b.setUint32(40, a.length * 2, true); for (let i = 0; i < a.length; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, a[i])) * 32767, true); return b.buffer; }
-export async function speak(lines, { who = 0, speed = 1, tick = () => {}, signal, store }) {
+export async function speak(lines, { who = 0, speed = 1, tick = () => {}, signal, store, one }) {
   const at = f => fetch(new URL(f, import.meta.url)).then(r => { if (!r.ok) throw new Error('A part of the voice is missing. Check your connection and try again.'); return r.arrayBuffer(); });
   const [D, V] = await Promise.all([at('./lib/say.bin').then(openSay), at('./lib/voices.bin').then(b => new Uint16Array(b))]), B = breaths(D, lines); if (!B.length) throw new Error('There are no lines to read in your script yet.');
   const all = await model(store, p => { signal?.throwIfAborted(); tick('download', p); }); signal?.throwIfAborted(); tick('start', 0);
-  const two = !/iPhone|iPad|Mac OS X/.test(navigator.userAgent) && (navigator.deviceMemory || 4) >= 8 && navigator.hardwareConcurrency > 5 && B.length > 2; // a strong phone reads two breaths at once
+  const two = !one && !/iPhone|iPad|Mac OS X/.test(navigator.userAgent) && (navigator.deviceMemory || 4) >= 8 && navigator.hardwareConcurrency > 5 && B.length > 2; // a strong phone reads two breaths at once
   const W = Array.from({ length: two ? 2 : 1 }, () => new Worker(new URL('./speak-worker.js', import.meta.url), { type: 'module' })), stop = () => W.forEach(w => w.terminate()); signal?.addEventListener('abort', stop);
   try {
-    const ask = (w, m, give = []) => new Promise((ok, no) => { w.onmessage = ({ data: d }) => d.error ? no(new Error(d.error)) : ok(d); w.onerror = e => no(new Error(e.message || 'The voice could not start on this phone.')); signal?.addEventListener('abort', () => no(signal.reason), { once: true }); w.postMessage(m, give); });
+    const ask = (w, m, give = []) => new Promise((ok, no) => { const late = setTimeout(() => no(new Error('The voice is taking too long on this phone.')), 240e3), end = f => x => { clearTimeout(late); f(x); }; ok = end(ok); no = end(no); w.onmessage = ({ data: d }) => d.error ? no(new Error(d.error)) : ok(d); w.onerror = e => no(new Error(e.message || 'The voice could not start on this phone.')); signal?.addEventListener('abort', () => no(signal.reason), { once: true }); w.postMessage(m, give); });
     const wasm = new URL('./lib/', import.meta.url).href, n = B.reduce((a, b) => a + b.p.length, 0), out = []; let did = 0, next = 0;
     if (W[1]) await ask(W[1], { open: all, wasm }); await ask(W[0], { open: all, wasm }, [all.buffer]);
     await Promise.all(W.map(async w => { while (next < B.length) {
       const i = next++, b = B[i]; signal?.throwIfAborted(); const ids = [...b.p].map(c => ID[c]).filter(x => x != null), row = Math.min(ROWS, Math.max(1, ids.length)) - 1, o = (who * ROWS + row) * 256, style = Float32Array.from(V.subarray(o, o + 256), half);
       const { a } = await ask(w, { id: i, ids: [0, ...ids, 0], style, speed }); out[i] = trim(a); did += b.p.length; tick('read', did / n);
     } }));
-    const rest = b => Math.round(SR * (b.more ? .12 : .28)), a = new Float32Array(out.reduce((t, x, i) => t + x.length + rest(B[i]), 0)), at = []; let q = 0; out.forEach((x, i) => { a.set(x, q); at.push([q / SR + .03, (q + x.length) / SR - .06]); q += x.length + rest(B[i]); }); return { sound: a, at };
+    const rest = b => Math.round(SR * (b.more ? .12 : .28)), a = new Float32Array(out.reduce((t, x, i) => t + x.length + rest(B[i]), 0)), at = []; let q = 0; out.forEach((x, i) => { a.set(x, q); at.push([q / SR + .03, (q + x.length) / SR - .06]); q += x.length + rest(B[i]); }); let top = 0; for (let i = 0; i < a.length; i += 7) top = Math.max(top, Math.abs(a[i]) || 0); if (top < .02) throw new Error('The voice came out silent on this phone.'); return { sound: a, at };
   } finally { signal?.removeEventListener('abort', stop); stop(); }
 }
