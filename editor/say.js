@@ -59,7 +59,8 @@ export function sounds(D, text) {
     W.push(p === 0 ? l : p);
   });
   for (let i = 0; i < W.length; i++) { const n = (W[i + 1] || '').replace(/[ˈˌ]/g, ''), v = !!n && VOW.includes(n[0]); if (W[i] === 'the') W[i] = v ? 'ði' : 'ðə'; else if (W[i] === 'to') W[i] = v ? 'tʊ' : /^[.,!?;:…")]?$/.test(W[i + 1] || '') ? 'tˈu' : 'tə'; }
-  let o = ''; W.forEach((x, i) => { const mark = /^[.,!?;:…")]$/.test(x) && x !== '"'; if (x === '"') return; o += (o && !mark && !o.endsWith('(') ? ' ' : '') + x; }); return o.trim();
+  const NUMB = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(thir|four|fif|six|seven|eigh|nine)teen|(twen|thir|for|fif|six|seven|eigh|nine)ty|hundred)$/; for (let i = 1; i < W.length - 1; i++) if (W[i] === ',' && NUMB.test(low[i - 1]) && NUMB.test(low[i + 1])) W[i] = ',~'; // inside a verse number, so the pacing leaves this little stop alone. The voice itself skips the ~
+  let o = ''; W.forEach((x, i) => { const mark = /^[.,!?;:…")]~?$/.test(x) && x !== '"'; if (x === '"') return; o += (o && !mark && !o.endsWith('(') ? ' ' : '') + x; }); return o.trim();
 }
 // Lines that belong together are said in one breath, up to a length the voice handles well.
 export function breaths(D, lines, most = 190) {

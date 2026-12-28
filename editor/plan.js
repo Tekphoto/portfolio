@@ -121,6 +121,13 @@ export function lines(words, brk = () => false) {
   return out;
 }
 
+// The pace: how much quiet stays where a pause is cut. s.space goes from 0, tight, to 100, slow. A sentence that ends gets more of it than a comma does.
+// An edit from before has no space set and keeps the tight cut it had.
+export const airOf = v => .16 + .74 * (Math.max(0, Math.min(100, v)) / 100) ** 1.4;
+export function quietAfter(s, w) { return s.space == null ? 0 : Math.max(PAD_IN + PAD_OUT, airOf(s.space) * (/[.?!…]["'”’)]*$/.test(w.w) ? 1.35 : /[,;:]["'”’)]*$/.test(w.w) ? .85 : .75)); }
+// Is this pause long enough to be cut? Never cut one for less than it is worth.
+export const cutsGap = (s, w, gap) => gap > Math.max(GAP, s.space == null ? 0 : quietAfter(s, w) + .07);
+
 // The kept pieces of the source, in order, each a whole number of frames long.
 // s = { words, keep:{gapIndex:1}, trim:[from,to] }
 export function pieces(s, dur) {
@@ -129,7 +136,7 @@ export function pieces(s, dur) {
   let cur = null, last = -1;
   W.forEach((w, i) => {
     const add = addOf(s, w.a), p = M.prev[i]; if (w.cut || (!add && (w.b <= t0 || w.a >= t1))) return;
-    const joined = cur && last === i - 1 && p === i - 1 && (s.keep[i] || w.a - W[p].b <= GAP);
+    const joined = cur && last === i - 1 && p === i - 1 && (s.keep[i] || !cutsGap(s, W[p], w.a - W[p].b));
     if (joined) { cur.e = w.b; cur.i1 = i + 1; }
     else {
       const from = p >= 0 ? W[p].b : add?.at || 0;
@@ -142,6 +149,13 @@ export function pieces(s, dur) {
     const n = p.i1, x = M.next[n - 1], lim = x >= 0 ? W[x].a : p.end;
     p.e = s.keep[n] && (x === n ? W[n].cut : x < 0 && n === W.length) ? lim : Math.min(Math.max(p.e, lim - .01 - (x >= 0 && W[x].cut ? W[x].i || 0 : 0)), p.e + padOut(W[n - 1]));
   });
+  // more room between two lines: the quiet he really left there comes back, first after the line, then before the next one
+  if (s.space != null) for (let k = 1; k < out.length; k++) {
+    const p = out[k - 1], q = out[k], z = W[p.i1 - 1], w = W[q.i0], want = quietAfter(s, z), x = M.next[p.i1 - 1], v = M.prev[q.i0]; if (s.keep[q.i0]) continue;
+    const far = (x >= 0 ? W[x].a - (W[x].cut ? .01 + (W[x].i || 0) : .01) : p.end), near = v >= 0 ? W[v].b + (W[v].cut ? W[v].o || 0 : 0) : q.lo, back = w.a - q.s, front = p.e - z.b; if (front + back >= want) continue;
+    const e = Math.max(p.e, Math.min(far, z.b + Math.max(front, want * .62))), a = Math.min(q.s, Math.max(near, w.a - Math.max(back, want - (e - z.b)))); p.e = Math.max(e, Math.min(far, z.b + want - (w.a - a))); q.s = a;
+    if (x === q.i0 && q.s < p.e) q.s = p.e;
+  }
   for (let k = 1; k < out.length; k++) if (out[k].s < out[k - 1].e && out[k].s > out[k - 1].s && out[k].lo === out[k - 1].lo) out[k].s = out[k - 1].e; // two soft edges that meet play once
   let f = 0;
   return out.map(({ lo = t0, hi = t1, end, ...p }) => {

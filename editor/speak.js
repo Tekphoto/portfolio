@@ -18,6 +18,20 @@ async function model(store, tick) {
 }
 // quiet at both ends of a breath goes, so the pauses between them are the same everywhere
 function trim(a) { const W = 240, th = .006; let s = 0, e = a.length; const loud = i => { let m = 0; for (let k = i; k < Math.min(i + W, a.length); k++) m = Math.max(m, Math.abs(a[k])); return m > th; }; while (s < a.length && !loud(s)) s += W; while (e > s && !loud(Math.max(0, e - W))) e -= W; return a.subarray(Math.max(0, s - 720), Math.min(a.length, e + 1440)); }
+// Every stop the voice makes, at a comma or the end of a sentence, can be made longer. Here a breath is taken apart at those stops, never inside a word.
+function apart(a, b) {
+  const text = b.p.slice(0, -1), stops = [...text.matchAll(/([,;:.!?…—]+)(~?)(?= )/g)].map(m => ({ at: (m.index + .5) / b.p.length, stop: /[.!?…]/.test(m[1]) ? '.' : ',', stay: !!m[2] })), end = b.more ? ',' : '.', W = 120; if (!stops.some(x => !x.stay)) return [{ a, stop: end }];
+  const runs = []; let s = -1; for (let i = 0; i <= a.length; i += W) { let m = 0; for (let k = i; k < Math.min(a.length, i + W); k++) m = Math.max(m, Math.abs(a[k])); if (i < a.length && m < .008) { if (s < 0) s = i; } else { if (s > 2400 && i - s >= SR * .11 && i < a.length - 2400) runs.push([s, i]); s = -1; } }
+  // which quiet moment belongs to which stop: in order, near where the stop stands in the line, the longer the likelier
+  const cost = (x, r) => Math.abs((r[0] + r[1]) / 2 / a.length - x.at) - Math.min(.5, (r[1] - r[0]) / SR) * .12, n = stops.length, m = runs.length, T = Array.from({ length: n + 1 }, () => new Float64Array(m + 1)), out = []; for (let x = n - 1; x >= 0; x--) { T[x][m] = T[x + 1][m] + .14; for (let y = m - 1; y >= 0; y--) T[x][y] = Math.min(T[x + 1][y] + .14, T[x][y + 1], cost(stops[x], runs[y]) + T[x + 1][y + 1]); }
+  let from = 0; for (let x = 0, y = 0; x < n && y < m;) { if (T[x][y] === T[x][y + 1]) y++; else if (T[x][y] === T[x + 1][y] + .14) x++; else { if (!stops[x].stay) { const mid = (runs[y][0] + runs[y][1]) >> 1; out.push({ a: a.subarray(from, mid), stop: stops[x].stop }); from = mid; } x++; y++; } }
+  out.push({ a: a.subarray(from), stop: end }); return out;
+}
+// Put the parts in a row. The app cuts the quiet back to the space he picked, so the recording itself gets plenty.
+export function lay(parts, rest = stop => stop === '.' ? 1.35 : .9) {
+  const q = parts.map((p, i) => i < parts.length - 1 ? Math.round(SR * rest(p.stop)) : Math.round(SR * .3)), sound = new Float32Array(parts.reduce((t, p, i) => t + p.a.length + q[i], 0)), at = []; let o = 0;
+  parts.forEach(({ a }, i) => { sound.set(a, o); at.push([o / SR + .03, (o + a.length) / SR - .06]); o += a.length + q[i]; }); return { sound, at };
+}
 export function wav(a, rate = SR) { const b = new DataView(new ArrayBuffer(44 + a.length * 2)), t = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0))); t(0, 'RIFF'); b.setUint32(4, 36 + a.length * 2, true); t(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); t(36, 'data'); b.setUint32(40, a.length * 2, true); for (let i = 0; i < a.length; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, a[i])) * 32767, true); return b.buffer; }
 export async function speak(lines, { who = 0, speed = 1, tick = () => {}, signal, store, one }) {
   const at = f => fetch(new URL(f, import.meta.url)).then(r => { if (!r.ok) throw new Error('A part of the voice is missing. Check your connection and try again.'); return r.arrayBuffer(); });
@@ -33,6 +47,7 @@ export async function speak(lines, { who = 0, speed = 1, tick = () => {}, signal
       const i = next++, b = B[i]; signal?.throwIfAborted(); const ids = [...b.p].map(c => ID[c]).filter(x => x != null), row = Math.min(ROWS, Math.max(1, ids.length)) - 1, o = (who * ROWS + row) * 256, style = Float32Array.from(V.subarray(o, o + 256), half);
       const { a } = await ask(w, { id: i, ids: [0, ...ids, 0], style, speed }); out[i] = trim(a); did += b.p.length; tick('read', did / n);
     } }));
-    const rest = b => Math.round(SR * (b.more ? .12 : .28)), a = new Float32Array(out.reduce((t, x, i) => t + x.length + rest(B[i]), 0)), at = []; let q = 0; out.forEach((x, i) => { a.set(x, q); at.push([q / SR + .03, (q + x.length) / SR - .06]); q += x.length + rest(B[i]); }); let top = 0; for (let i = 0; i < a.length; i += 7) top = Math.max(top, Math.abs(a[i]) || 0); if (top < .02) throw new Error('The voice came out silent on this phone.'); return { sound: a, at };
+    const parts = out.flatMap((x, i) => apart(x, B[i])); let top = 0; for (const { a } of parts) for (let i = 0; i < a.length; i += 7) top = Math.max(top, Math.abs(a[i]) || 0); if (top < .02) throw new Error('The voice came out silent on this phone.');
+    return { parts, ...lay(parts) };
   } finally { signal?.removeEventListener('abort', stop); stop(); }
 }

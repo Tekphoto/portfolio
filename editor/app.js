@@ -1,4 +1,4 @@
-import { lines, pieces, pages, length, FPS, spell, stamps, recheck } from './plan.js';
+import { lines, pieces, pages, length, FPS, spell, stamps, recheck, cutsGap, quietAfter } from './plan.js';
 import { openBible, findVerses, scriptRefs, readRef, say as refText } from './bible.js';
 import { findTakes, applyTakes, use } from './takes.js';
 const applyScript = (S, lines, known) => { J.inOrder(S, () => matchIt(S, lines, known)); J.tidy(S); }, findRepeats = S => J.inOrder(S, () => applyTakes(S, findTakes(S.words, known)));
@@ -111,9 +111,9 @@ async function begin(f, made) {
     const X = await E(); let fresh = 0, redo = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); if (made && !made.more) show1(); else if (clip.video) { const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5); } else { $('workTitle').textContent = 'Opening your recording'; show1(); }
     const old = made?.words || made?.guess ? null : await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
     if (old?.words && !older) { S = old; if (!S.takes) fresh = 1; else if (!(S.v >= 6)) { redo = JSON.stringify({ ...S, v: 6 }); S.words = await recheck(S.words, clip.dur, async () => [], known); S.v = 6; S.again = 1; } }
-    if (old?.words && !older && S.ear !== 2 && clip.audio && !S.deaf && !S.made && !S.silent) try { // an edit from before: give clipped words their missing bits back
+    if (old?.words && !older) try { if (S.ear !== 2 && clip.audio && !S.deaf && !S.made && !S.silent) { // an edit from before: give clipped words their missing bits back
       say('Checking the edges of your words'); X.heal(S.words.filter(w => !S.adds?.length || w.a < S.adds[0].at - 1e-6), await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); }), clip.dur); S.ear = 2;
-    } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('word edges stay', e?.message); }
+    } } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('word edges stay', e?.message); }
     else if (made?.words) { autoBtn(true); S = { v: 6, words: made.words, keep: {}, trim: [0, clip.dur], captions: true, middle: .64, takes: [], made: 1, silent: 1, voice: false, script: LS.get('script') }; fresh = 2; }
     else {
       autoBtn(true); say(made && !made.more ? 'Lining up the words' : 'Reading the sound'); const pcm = await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); });
@@ -123,12 +123,13 @@ async function begin(f, made) {
       if (LENT && IOS) LS.set('ears ' + f.size, tries + 1);
       if (!deaf) try { words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names(), parseScript(older?.script || LS.get('script')).lines); } catch (e) { LS.del('ears ' + f.size); if (!LENT || !IOS || e?.name === 'AbortError' || /fetch|network|download/i.test(e?.message)) throw e; console.warn('no listening', e?.message); X.stopWorker(); deaf = true; }
       LS.del('ears ' + f.size); if (deaf) words = X.bySound(pcm);
-      S = { v: 6, ear: 2, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
+      S = { v: 6, ear: 2, space: made?.guess ? setup.voiceSpace ?? 45 : setup.space ?? 30, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
       if (made?.guess && deaf) { S.words = made.guess; S.captions = true; delete S.deaf; S.silent = 0; }
       if (older) { for (const k of ['trim', 'captions', 'look', 'voice', 'title', 'type']) if (older[k] != null && older[k] !== '') S[k] = older[k]; S.again = 1; }
     }
     bible = await openBible().catch(e => { console.warn('no verses', e?.message); return null; }); sig.throwIfAborted();
     undo = []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh && !S.deaf && !S.silent && !(made?.guess && S.words === made.guess)) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < (made?.more ? 1 : sc.length / 4)) { S.words = JSON.parse(raw); delete S.match; delete S.script; findRepeats(S); } } else findRepeats(S); }
+    if (made?.guess && !made.more) { for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } S.takes = []; } // the free voice reads every line once and never slips, so nothing it says is cut
     const typed = LS.get('script') || '', mine = parseScript(typed).lines;
     if (!fresh && !S.deaf && !S.made && (redo || (mine.length && typed !== S.script))) { // an edit from before: go over it with today's rules, and with a script he added since. Undo brings the old one back.
       const was = redo || JSON.stringify(S), clean = () => { for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } delete S.match; }, own = S.script; let ok = false;
@@ -205,7 +206,7 @@ function openEdit(quiet) {
 // ---------- what was fixed by itself ----------
 // One list for everything the editor did without being asked. Each line is a switch, so any fix can be taken back and put on again.
 const heard = w => !w.hum && /[a-z0-9]/i.test(w.w), runsOf = f => { let n = 0; S.words.forEach((w, i) => { if (f(w, i) && !(i && f(S.words[i - 1], i - 1))) n++; }); return n; };
-function pausesNow() { const M = J.mates(S), out = []; S.words.forEach((w, i) => { if (w.cut) return; const p = M.prev[i], a = addAt(w.a); if (w.a - (p >= 0 ? S.words[p].b : a ? a.at : 0) > .3) out.push(i); }); return out; }
+function pausesNow() { const M = J.mates(S), out = []; S.words.forEach((w, i) => { if (w.cut) return; const p = M.prev[i], a = addAt(w.a); const gap = w.a - (p >= 0 ? S.words[p].b : a ? a.at : 0); if (p >= 0 ? cutsGap(S, S.words[p], gap) : gap > .3) out.push(i); }); return out; }
 const lampBest = () => { const l = S.light?.[S.look?.cam || 'auto'], a = l?.scenes?.map(s => s.lamp || 0) || [l?.lamp || 0]; return Math.max(0, ...a); };
 function fixes() {
   const T = S.takes || [], inTake = new Set(T.flatMap(t => t.opts.flat())), out = [], add = (id, n, text, on, flip) => out.push({ id, n: on ? n : 0, text, on, flip }), many = (n, one, more) => n === 1 ? one : more.replace('#', n);
@@ -269,6 +270,7 @@ function list() {
   if (S.deaf) { const b = el('button', 'gap takes', 'The listening part did not fit on this phone. I cut the pauses, but there are no captions and repeated lines stay in'); b.append(el('b', '', 'Try again')); b.onclick = async () => { const f = file; LS.del(keyOf(f)); await (await E()).store('readwrite', s => s.delete(keyOf(f))).catch(() => {}); begin(f); }; L.append(b); }
   if (S.again) L.append(el('p', 'note', S.again === 2 ? 'I matched this clip to your script. Undo brings your earlier edit back.' : 'I went over this clip again and changed the cut. Undo brings your earlier edit back.'));
   if (S.silent) { const b = el('button', 'gap takes', 'This video has no voice'); b.append(el('b', '', 'Add a voice')); b.onclick = () => { stopPlay(); addVoice(); }; L.append(b); }
+  if (pacing()) { const b = el('button', 'gap takes', `Pacing: ${paceName(S.space ?? 0).toLowerCase()}`); b.id = 'pacing'; b.append(el('b', '', 'Change')); b.onclick = paceSheet; L.append(b); }
   { const n = fixes().filter(f => f.on && f.n).reduce((a, f) => a + f.n, 0), b = el('button', 'gap takes', n ? `I made ${n} fixes` : 'My fixes are off'); b.append(el('b', '', 'See or undo')); b.onclick = () => $('fixes').click(); L.append(b); }
   if (S.match?.missing.length) { const m = S.match, b = el('button', 'gap takes', `Heard ${m.said} of your ${m.of} script lines`); { b.append(el('b', '', 'See missing')); b.onclick = () => { const d = el('div'); m.missing.forEach(x => d.append(el('p', 'miss', x))); sheet(head("Script lines I didn't hear"), d, el('p', '', 'You can film them now and add that clip.'), two(btn('Add a clip', () => $('addBtn').click()), btn('Done', shut, 'go'))); }; } L.append(b); }
   let prev = 0, clear = true, told = false, guest = false, inClip = null; const vs = versesOn() ? verses() : []; let vk = 0, bk = 0; const bs = [...(S.broll?.items || [])].sort((a, b) => a.i0 - b.i0);
@@ -276,7 +278,7 @@ function list() {
     const ws = S.words.slice(l.i, l.i + l.n), k = kind(l.i);
     if (k.startsWith('take')) { prev = ws[ws.length - 1].b; clear = false; return; }
     const all = ws.every(w => w.cut), aside = all && ws.every(w => w.auto);
-    if (clear && !aside && ws[0].a - prev > .3 && addAt(ws[0].a) === addAt(prev)) L.append(gapRow(l.i, l.i ? 'Pause' : 'Quiet start'));
+    if (clear && !aside && (l.i ? cutsGap(S, S.words[l.i - 1], ws[0].a - prev) : ws[0].a - prev > .3) && addAt(ws[0].a) === addAt(prev)) L.append(gapRow(l.i, l.i ? 'Pause' : 'Quiet start'));
     prev = ws[ws.length - 1].b; clear = !all;
     const flip = () => edit(() => ws.forEach(w => { all ? delete w.cut : w.cut = 1; }));
     if (aside) { const b = el('button', 'gap', `${ws.some(w => w.off) && ws.filter(w => /[a-z]/i.test(w.w)).length > 1 ? 'Not in your script, cut:' : 'Cut'} “${ws.map(wordOf).join(' ')}”`); b.append(el('b', '', 'Bring back')); b.onclick = flip; L.append(b); return; }
@@ -318,7 +320,7 @@ function loop() {
   paint(); requestAnimationFrame(loop);
 }
 // ---------- background music: off until he turns it on ----------
-let demo; const quiet = () => { if (demo) { demo.pause(); if (demo.src.startsWith('blob:')) URL.revokeObjectURL(demo.src); demo = null; } };
+let demo; const quiet = () => { if (demo) { demo.pause(); if (demo.src.startsWith('blob:')) URL.revokeObjectURL(demo.src); demo = null; } const b = $('hearMine'); if (b?.textContent === 'Stop') b.textContent = 'Hear my first lines'; };
 let actx, tune, ownSong, tuneAt = 0; const songNow = () => { const m = S?.music; return m?.on ? m.id === 'own' ? ownSong ? 'own' : null : m.id || pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title) : null; };
 let bits = []; function playFx() { if (!fxOn() || !playing) return; try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); for (const m of fxNow()) { const d = m.t - at; if (d < -.05) continue; const D = Fx.sound(m.k), b = actx.createBuffer(2, D[0].length, 48000), s = actx.createBufferSource(); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); s.buffer = b; s.connect(actx.destination); s.start(actx.currentTime + Math.max(0, d)); bits.push(s); } } catch (e) { console.warn('no effects', e?.message); } }
 function hush() { for (const b of bits) try { b.stop(); } catch { } bits = []; if (tune) { try { tune.stop(); } catch { } tune = null; } }
@@ -596,11 +598,23 @@ function makeSheet() {
   stopPlay(); const n = parseScript(LS.get('script')).lines.length, on = (id, name, note, key) => { const b = btn(name, () => { remember({ [key]: !setup[key] }); makeSheet(); }, 'switch'); b.id = id; b.setAttribute('aria-pressed', !!setup[key]); b.append(el('b', '', setup[key] ? 'On' : 'Off')); return [b, el('p', '', note)]; };
   const pick = fromPhone(F => { myClips = F; makeSheet(); }, true), names = ['Michael', 'George', 'Heart', 'Emma'], about = ['American man', 'British man', 'American woman', 'British woman'], kinds = el('div', 'fonts'), way = el('div', 'fonts'), tip = el('p', '', setup.read ? `Tap a voice to hear it.${window.Phone ? '' : ' The first time it downloads 95 MB, so use Wi Fi.'}` : 'Your words show on the screen and nobody talks.'); tip.id = 'voiceNote';
   for (const [id, name, note, v] of [['noVoice', 'Captions only', 'No voice', false], ['withVoice', 'With a voice', 'A free voice reads it', true]]) { const b = btn(name, () => { quiet(); remember({ read: v }); makeSheet(); }); b.id = id; b.setAttribute('aria-pressed', !!setup.read === v); b.append(el('i', '', note)); way.append(b); }
-  if (setup.read) names.forEach((x, i) => { const b = btn(x, () => { remember({ who: i }); quiet(); demo = new Audio(`./lib/hear-${x.toLowerCase()}.mp3`); demo.play().catch(() => { const w = $('voiceNote'); if (w) w.textContent = "I couldn't play that sample. The voice still works when I make your video."; }); makeSheet(); }); b.setAttribute('aria-pressed', (setup.who || 0) === i); b.append(el('i', '', about[i])); kinds.append(b); });
-  sheet(head('Make it without filming'), el('p', '', 'Your words become the captions, over B roll that fits them.'), way, tip, ...(setup.read ? [kinds] : []),
+  if (setup.read) names.forEach((x, i) => { const b = btn(x, () => { remember({ who: i }); quiet(); demo = new Audio(`./lib/hear-${x.toLowerCase()}.mp3`); demo.playbackRate = (setup.speed || 100) / 100; demo.play().catch(() => { const w = $('voiceNote'); if (w) w.textContent = "I couldn't play that sample. The voice still works when I make your video."; }); makeSheet(); }); b.setAttribute('aria-pressed', (setup.who || 0) === i); b.append(el('i', '', about[i])); kinds.append(b); });
+  sheet(head('Make it without filming'), el('p', '', 'Your words become the captions, over B roll that fits them.'), way, tip, ...(setup.read ? [kinds, ...slider('voiceSpeed', 'Voice speed', speedName, 70, 130, setup.speed || 100, v => { remember({ speed: v }); quiet(); }), ...slider('voiceSpace', 'Space between sentences', paceName, 0, 100, setup.voiceSpace ?? 45, v => { remember({ voiceSpace: v }); quiet(); }), hearMine(), el('p')] : []),
     btn(myClips.length ? `${myClips.length === 1 ? 'One clip' : myClips.length + ' clips'} of yours picked` : 'Use my own clips and photos', () => pick.click(), 'full'), pick, el('p', '', myClips.length ? 'They go in first, in the order you picked them. I find clips for the rest.' : "Skip this and I'll find all the clips."),
     ...on('makeMusic', 'Music', 'I pick a song that fits your words.', 'music'),
     two(btn('Back', () => { quiet(); S && $('home').hidden ? shut() : nextStep(n); }), btn(setup.read ? 'Make it with voice' : 'Make it, no voice', () => { quiet(); shut(); makeVideo(myClips); myClips = []; }, 'go')));
+}
+// His own first lines, in the voice, speed and space he picked, before the whole video is made
+let firstLines = null, trying = null;
+function hearMine() {
+  const b = btn('Hear my first lines', async () => {
+    if (trying) return; if (demo?.id === 'mine') return quiet(); quiet(); const L = parseScript(LS.get('script')).lines, few = []; for (const l of L) { few.push(l.join(' ')); if (few.length > 1 && few.join(' ').length > 70 || few.length > 3) break; }
+    const who = setup.who || 0, speed = (setup.speed || 100) / 100, key = JSON.stringify([few, who, speed]), note = t => { const w = $('voiceNote'); if (w) w.textContent = t; }; trying = new AbortController(); const sig = trying.signal; b.textContent = 'Reading your first lines'; b.disabled = true;
+    try {
+      const V = await import('./speak.js'); if (firstLines?.key !== key) { const X = await E(), r = await V.speak(few, { who, speed, one: true, signal: sig, store: X.store, tick: (k, p) => note(k === 'download' ? `Getting the voice. Only this once. ${Math.round(p * 100)}%` : 'Reading your first lines. This can take a moment.') }); firstLines = { key, parts: r.parts }; }
+      if (!b.isConnected || sig.aborted) return; const s = { space: setup.voiceSpace ?? 45 }; demo = new Audio(URL.createObjectURL(new Blob([V.wav(V.lay(firstLines.parts, stop => quietAfter(s, { w: stop })).sound)], { type: 'audio/wav' }))); demo.id = 'mine'; demo.onended = () => { if (demo?.id === 'mine') demo = null; if (b.isConnected) b.textContent = 'Hear my first lines'; }; await demo.play(); note('Move a slider and tap again to compare.'); b.textContent = 'Stop';
+    } catch (e) { if (e?.name !== 'AbortError') { console.warn('no first lines', e?.message); note("I couldn't read your first lines just now. You can still make the video."); } } finally { trying = null; b.disabled = false; if (b.textContent.startsWith('Reading')) b.textContent = 'Hear my first lines'; }
+  }, 'full'); b.id = 'hearMine'; return b;
 }
 // He made it with captions only and wants it read out loud after all
 const addVoice = () => { myClips = lastClips; remember({ read: true }); makeSheet(); };
@@ -610,13 +624,13 @@ function voiceOff(why, clips) {
 }
 async function makeVideo(clips) {
   lastClips = clips;
-  const L = parseScript(LS.get('script')).lines, title = (LS.get('title') || parseScript(LS.get('script')).title || 'My script').replace(/[^\w ']/g, ''); let made, sound;
+  trying?.abort(); const L = parseScript(LS.get('script')).lines, title = (LS.get('title') || parseScript(LS.get('script')).title || 'My script').replace(/[^\w ']/g, ''); let made, sound;
   stopper = new AbortController(); const sig = stopper.signal; busy = true; awake(true); bar(0); show1(); say(setup.read ? 'Reading your script' : 'Timing your captions', "Keep this screen open until it's done."); show('work'); autoBtn(true);
   try {
     const Y = await import('./made.js'), X = await E();
     if (setup.read) try {
       const V = await import('./speak.js'), one = !!LS.get('voiceTry'); LS.set('voiceTry', 1); // still there next time: the phone closed the page while the voice was working, so then it reads with less at once
-      const r = await V.speak(L.map(l => l.join(' ')), { who: setup.who || 0, one, signal: sig, store: X.store, tick: (k, p) => { say(k === 'download' ? 'Getting the voice. Only this once.' : k === 'start' ? 'Waking up the voice' : 'Reading your script', k === 'read' ? "Keep this screen open until it's done." : 'This can take a minute. Keep this screen open.'); bar(p); } }); LS.del('voiceTry'); sound = V.wav(r.sound); made = { guess: Y.along(L, r.at), clips };
+      const r = await V.speak(L.map(l => l.join(' ')), { who: setup.who || 0, speed: (setup.speed || 100) / 100, one, signal: sig, store: X.store, tick: (k, p) => { say(k === 'download' ? 'Getting the voice. Only this once.' : k === 'start' ? 'Waking up the voice' : 'Reading your script', k === 'read' ? "Keep this screen open until it's done." : 'This can take a minute. Keep this screen open.'); bar(p); } }); LS.del('voiceTry'); sound = V.wav(r.sound); made = { guess: Y.along(L, r.at), clips };
     } catch (e) { LS.del('voiceTry'); if (e?.name === 'AbortError') throw e; console.error(e); autoBtn(false); busy = false; awake(false); return voiceOff(/fetch|network/i.test(e?.message) ? 'The connection dropped while the voice was coming in.' : e?.message || 'It did not work on this phone.', clips); }
     else { const w = Y.pace(L); sound = Y.silence(w.dur); made = { words: w.words, clips }; }
     const f = new File([sound], `${title}.wav`, { type: 'audio/wav' }); await X.store('readwrite', s => s.put(new Blob([sound], { type: 'audio/wav' }), 'made')).catch(() => {}); sig.throwIfAborted(); await begin(f, made);
@@ -637,7 +651,20 @@ function scriptSheet(inEdit) {
   }, 'go'));
 }
 $('script').onclick = () => scriptSheet(true);
-$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), go1('My script', 'script'), go1('Add a clip', 'addBtn'), go1('Music', 'music'), go1('Verses', 'verses'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
+$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), ...(pacing() ? [btn('Pacing', paceSheet, 'full tool')] : []), go1('My script', 'script'), go1('Add a clip', 'addBtn'), go1('Music', 'music'), go1('Verses', 'verses'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
+// ---------- pacing: how much quiet stays between his lines ----------
+const pacing = () => !S.silent && S.words.length > 1, paceName = v => v < 10 ? 'Tight' : v < 25 ? 'Quick' : v < 55 ? 'Natural' : v < 80 ? 'Roomy' : 'Slow', speedName = v => v < 80 ? 'Slow' : v < 95 ? 'A little slower' : v <= 105 ? 'Normal' : v <= 120 ? 'A little faster' : 'Fast';
+function slider(id, name, say, lo, hi, v, set) { // the words on the label follow his finger
+  const lab = el('label', '', `${name}: ${say(v)}`), r = document.createElement('input'); r.type = 'range'; r.min = lo; r.max = hi; r.step = 1; r.id = lab.htmlFor = id; r.value = v; r.oninput = () => { lab.textContent = `${name}: ${say(+r.value)}`; r.setAttribute('aria-valuetext', say(+r.value)); }; r.onchange = () => { r.oninput(); set(+r.value); }; r.setAttribute('aria-valuetext', say(v)); return [lab, r];
+}
+let paceStop = 0;
+function paceSheet() {
+  stopPlay(); const voice = S.made, long = el('p', '', ''), tell = () => { long.textContent = `Your video is ${$('len').textContent.replace(/^Now /, '')} long now.`; };
+  const hear = btn('Hear it', () => { clearTimeout(paceStop); if (playing) { stopPlay(); return; } const next = P.findIndex((p, i) => i && p.o > at + .5), i = next > 0 ? next : P.length > 1 ? 1 : 0; go(Math.max(0, (P[i]?.o || 0) - 2.5)); $('play').click(); paceStop = setTimeout(stopPlay, 9000); }, 'full');
+  const move = slider('space', voice ? 'Space between sentences' : 'Space between your lines', paceName, 0, 100, S.space ?? 0, v => { stopPlay(); const here = P[k]?.i0; edit(() => { S.space = v; }); remember(voice ? { voiceSpace: v } : { space: v }); const p = P.find(p => here >= p.i0 && here < p.i1); if (p) go(p.o); tell(); });
+  tell(); sheet(head('Pacing'), ...move, el('p', '', voice ? 'Slide right for more room after each sentence and comma.' : 'Slide right when your words sound too close together. It gives back the quiet you left when you were talking. New videos start with this too.'), hear, long,
+    ...(voice ? [btn('Change the voice or its speed', addVoice, 'full'), el('p', '', 'That reads your script again, so changes you made in this edit start over.')] : []), btn('Done', () => { clearTimeout(paceStop); stopPlay(); shut(); }, 'go'));
+}
 function takeSheet(k) {
   stopPlay(); const t = S.takes[k], v = document.createElement('video'); v.playsInline = true; v.preload = 'auto'; v.id = 'takeVid'; let end = 0; const seek = t => { const s = srcOf(t); if (v.dataset.u !== s.url) v.dataset.u = v.src = s.url; v.currentTime = Math.max(0, t - s.at); };
   seek(S.words[t.opts[t.pick][0]].a); v.ontimeupdate = () => { if (end && v.currentTime >= end) { v.pause(); end = 0; } };
