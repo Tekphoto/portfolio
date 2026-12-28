@@ -1,0 +1,38 @@
+The small sound reader for iPhones on iOS 18 (lib/ears.mjs)
+
+It is FFmpeg 7.1.1, unchanged, with only its AAC, MP3 and Opus readers in it.
+FFmpeg is free software under the LGPL, version 2.1 or later. No GPL or nonfree part is in it.
+FFmpeg source: https://github.com/FFmpeg/FFmpeg/releases/tag/n7.1.1
+License text: https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/COPYING.LGPLv2.1
+
+You may swap it for your own build. This is how it was made, with Emscripten 3.1.6, in the FFmpeg folder:
+
+emconfigure ./configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-asm --disable-x86asm --disable-inline-asm --disable-programs --disable-doc --disable-debug --disable-all --disable-everything --disable-autodetect --disable-pthreads --disable-runtime-cpudetect --enable-avcodec --enable-swresample --enable-decoder=aac,mp3float,opus --cc=emcc --cxx=em++ --ar=emar --ranlib=emranlib --extra-cflags="-DNDEBUG -O3 -msimd128" --extra-ldflags="-O3"
+emmake make
+emcc ears.c libavcodec/libavcodec.a libswresample/libswresample.a libavutil/libavutil.a -I. -s MODULARIZE=1 -s EXPORT_ES6=1 -s SINGLE_FILE=1 -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=33554432 -s ENVIRONMENT=web -s FILESYSTEM=0 -s MALLOC=emmalloc -s USE_ES6_IMPORT_META=0 -s EXPORTED_FUNCTIONS=_malloc,_free -msimd128 -O3 -o ears.mjs
+
+The file ears.c:
+
+// Reads AAC, MP3 and Opus sound with FFmpeg's own readers (LGPL 2.1 or later).
+#include <libavcodec/avcodec.h>
+#include <libavutil/channel_layout.h>
+#include <string.h>
+#include <emscripten.h>
+typedef struct { AVCodecContext *c; AVPacket *p; AVFrame *f; } Ear;
+EMSCRIPTEN_KEEPALIVE uint8_t *ear_room(int n) { return av_mallocz(n + AV_INPUT_BUFFER_PADDING_SIZE); }
+EMSCRIPTEN_KEEPALIVE void ear_free(void *p) { av_free(p); }
+EMSCRIPTEN_KEEPALIVE Ear *ear_open(int kind, uint8_t *extra, int n, int rate, int ch) {
+  const AVCodec *k = avcodec_find_decoder_by_name(kind == 0 ? "aac" : kind == 1 ? "mp3float" : "opus"); if (!k) return 0;
+  Ear *e = av_mallocz(sizeof *e); e->c = avcodec_alloc_context3(k); e->p = av_packet_alloc(); e->f = av_frame_alloc();
+  e->c->sample_rate = rate; av_channel_layout_default(&e->c->ch_layout, ch); e->c->request_sample_fmt = AV_SAMPLE_FMT_FLTP;
+  if (n) { e->c->extradata = extra; e->c->extradata_size = n; } // now owned by the reader
+  if (avcodec_open2(e->c, k, 0) < 0) { avcodec_free_context(&e->c); av_packet_free(&e->p); av_frame_free(&e->f); av_free(e); return 0; }
+  return e;
+}
+EMSCRIPTEN_KEEPALIVE int ear_send(Ear *e, uint8_t *d, int n) { e->p->data = d; e->p->size = n; int r = avcodec_send_packet(e->c, e->p); return r; }
+EMSCRIPTEN_KEEPALIVE int ear_next(Ear *e) { int r = avcodec_receive_frame(e->c, e->f); if (r < 0) return 0; return e->f->format == AV_SAMPLE_FMT_FLTP ? e->f->nb_samples : -1; }
+EMSCRIPTEN_KEEPALIVE void ear_flush(Ear *e) { avcodec_flush_buffers(e->c); }
+EMSCRIPTEN_KEEPALIVE int ear_rate(Ear *e) { return e->f->sample_rate; }
+EMSCRIPTEN_KEEPALIVE int ear_channels(Ear *e) { return e->f->ch_layout.nb_channels; }
+EMSCRIPTEN_KEEPALIVE float *ear_plane(Ear *e, int k) { return (float *)e->f->extended_data[k]; }
+EMSCRIPTEN_KEEPALIVE void ear_close(Ear *e) { avcodec_free_context(&e->c); av_packet_free(&e->p); av_frame_free(&e->f); av_free(e); }
