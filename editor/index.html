@@ -19,7 +19,7 @@
 <body>
 <main id="home" class="screen">
   <div class="big">
-    <h1>Pick a video.<br>I'll cut the pauses and write the captions.</h1>
+    <h1>Pick a video.<br>I'll finish it for you.</h1>
   </div>
   <div class="foot">
     <div class="go picker"><span aria-hidden="true">Pick a video</span><input id="file" type="file" accept="video/*" aria-label="Pick a video"></div>
@@ -44,7 +44,7 @@
     <div class="track" role="progressbar" aria-label="Progress"><i id="bar"></i></div>
     <p id="workNote">Keep this screen open until it's done.</p>
   </div>
-  <div class="foot"><button id="stop" class="plain">Stop</button></div>
+  <div class="foot"><button id="auto" class="switch" hidden></button><button id="stop" class="plain">Stop</button></div>
 </section>
 
 <section id="edit" class="screen" hidden>
@@ -62,16 +62,13 @@
   <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Move through the video">
   <div id="list"></div>
   <nav>
-    <button id="script">Script</button>
-    <button id="addBtn">Add a clip</button>
-    <button id="ends">Trim ends</button>
-    <button id="verses">Verses</button>
     <button id="caps">Captions</button>
     <button id="lookBtn">Title and color</button>
-    <button id="music">Music</button>
     <button id="broll">B roll</button>
+    <button id="moreTools">More</button>
     <button id="save" class="go">Save video</button>
   </nav>
+  <div hidden><button id="fixes"></button><button id="script"></button><button id="addBtn"></button><button id="ends"></button><button id="verses"></button><button id="music"></button></div>
 </section>
 
 <section id="done" class="screen" hidden>
@@ -82,8 +79,9 @@
   </div>
   <div class="foot">
     <button id="put" class="go">Save to phone</button>
-    <button id="credit" class="plain" hidden>Copy the music credit</button>
-    <button id="more" class="plain">Keep editing</button>
+    <div id="posts" class="two" hidden><button id="tiktok" class="go">Open in TikTok</button><button id="youtube" class="go">Open in YouTube</button></div>
+    <button id="credit" class="plain" hidden>Copy the words for my post</button>
+    <button id="more" class="plain">Change something</button>
     <button id="fresh" class="plain">Start a new video</button>
   </div>
 </section>

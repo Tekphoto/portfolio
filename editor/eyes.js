@@ -1,3 +1,4 @@
+import { norm } from './takes.js';
 // Looks at still moments of the clip: is he looking into the camera, where is his chin, and how is the light.
 // Face reading: MediaPipe Face Landmarker by Google (Apache 2.0). It runs on the phone.
 let lm;
@@ -34,16 +35,30 @@ export function moments(S, dur) {
   const t = []; for (const g of S.takes || []) for (const o of g.opts) { const a = S.words[o[0]].a, b = S.words[o[o.length - 1]].b, n = Math.min(4, Math.max(1, Math.round(b - a))); for (let k = 0; k < n; k++) t.push(a + (b - a) * (k + .5) / n); }
   const live = S.words.filter(w => !w.cut), step = Math.max(.7, live.reduce((s, w) => s + w.b - w.a, 0) / 180); let due = -9; for (const w of live) if (w.a - due >= step || w.a < due) { t.push((w.a + w.b) / 2); due = w.a; } for (let k = 0; k < 10; k++) t.push(live.length ? live[Math.floor((k + .5) * live.length / 10)].a : dur * (k + .5) / 10); return t.sort((x, y) => x - y);
 }
-// Does this take get to the same last word as the one in use, with no fumble right after it?
+// ---------- which take stays ----------
+// Only a take that says the line right can win. With a script that means at least as many of its words as any other take. Without one, the same words as his last full take, because there he fixed himself.
 const bare = w => (w?.w || '').toLowerCase().replace(/[^a-z0-9]/g, ''), whole = (S, g, o) => { const z = o[o.length - 1], y = g.opts[g.pick]; return bare(S.words[z]) === bare(S.words[y[y.length - 1]]) && !(S.words[z + 1]?.auto && !S.words[z + 1].hum && S.words[z + 1].a - S.words[z].b < .8); };
-// Prefer the take with his eyes on the camera, but only over another complete take, and only when it's clearly better.
-export function pickByEyes(S, use) {
-  if (!S.seen?.length) return 0; let n = 0;
-  S.takes.forEach((g, k) => {
-    g.eyes = g.opts.map(o => { const a = S.words[o[0]].a - .1, b = S.words[o[o.length - 1]].b + .1, v = S.seen.filter(s => s.t >= a && s.t <= b && s.r != null).map(s => s.r); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; });
-    const long = Math.max(...g.opts.map(o => o.length)), size = g.opts[g.pick].length; let best = g.pick;
-    g.opts.forEach((o, j) => { if ((j === g.pick || whole(S, g, o)) && o.length >= Math.max(size, long * .9) - 1 && Math.abs(o.length - size) <= 2 && g.eyes[j] != null && g.eyes[g.pick] != null && g.eyes[j] > g.eyes[best] + (best === g.pick ? .35 : 0)) best = j; });
-    if (best !== g.pick) { use(S, k, best); g.why = 1; n++; }
+const LITTLE = /^(the|a|an|and|so|but|well|now|that|just|of|to)$/, plain = t => t.map(x => norm(x)).filter(Boolean);
+function shared(A, B) { let p = new Array(B.length + 1).fill(0); for (const a of A) { const q = [0]; for (let j = 1; j <= B.length; j++) q[j] = a === B[j - 1] ? p[j - 1] + 1 : Math.max(p[j], q[j - 1]); p = q; } return p[B.length]; }
+function right(S, g, lines) {
+  const T = g.opts.map(o => plain(o.map(i => S.words[i].w))), me = T[g.pick]; let best = null, top = 0; for (const l of lines || []) { const L = plain(l), n = shared(L, me) / Math.max(L.length, me.length * .8); if (n > top) { top = n; best = L; } }
+  if (best && top > .5) { const hit = T.map(t => shared(best, t)), most = Math.max(...hit), odd = T.map((t, j) => t.length - hit[j]); return T.map((t, j) => j === g.pick || (hit[j] >= most && odd[j] <= odd[g.pick])); }
+  const big = t => t.filter(x => !LITTLE.test(x)).join(' '); return T.map((t, j) => j === g.pick || (big(t) === big(me) && Math.abs(t.length - me.length) <= 1 && whole(S, g, g.opts[j])));
+}
+// How rough a take is: 0 is smooth. Stumbles, mumbled words, long pauses in the middle, and a voice that fades away at the end.
+export function rough(S, o) {
+  const w = o.map(i => S.words[i]), notes = {}; let slip = 0, soft = 0, wait = 0; for (let i = o[0]; i < o[o.length - 1]; i++) if (!o.includes(i)) slip++;
+  for (let k = 0; k < w.length; k++) { if ((w[k].p ?? 1) < .5) soft++; if (k) { const d = w[k].a - w[k - 1].b, lim = /[.?!,;:]["'”’)]*$/.test(w[k - 1].w) ? .7 : .45; if (d > lim) wait += Math.min(1.2, .5 + (d - lim)); } }
+  const v = w.filter(x => x.v != null).map(x => x.v), n = v.length > 7 ? 2 : 1; let fade = 0; if (v.length > 3) fade = mid(v.slice(0, -n)) - v.slice(-n).reduce((a, b) => a + b, 0) / n;
+  const off = fade > 8 ? Math.min(1.2, .5 + (fade - 8) * .1) : 0; if (slip) notes.slip = slip; if (wait) notes.wait = 1; if (off) notes.fade = 1; return { score: Math.min(2.4, slip * .8) + Math.min(1.5, soft * .4) + Math.min(2, wait) + off, ...notes };
+}
+// The smoothest take stays. When two are about as smooth, the one with his eyes on the camera does. Otherwise the last one, as before.
+export function pickBest(S, use, lines) {
+  let n = 0; (S.takes || []).forEach((g, k) => {
+    g.eyes = g.opts.map(o => { const a = S.words[o[0]].a - .1, b = S.words[o[o.length - 1]].b + .1, v = (S.seen || []).filter(s => s.t >= a && s.t <= b && s.r != null).map(s => s.r); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; });
+    const R = g.opts.map(o => rough(S, o)), alone = o => !o.some(i => S.words[i].guest), ok = right(S, g, lines).map((x, j) => x && (alone(g.opts[j]) || !alone(g.opts[g.pick]))); g.rough = R; if (g.why === 2 && ok.filter(Boolean).length < 2) return;
+    const look = j => g.eyes[j] ?? .5; let best = g.pick, why = 0; g.opts.forEach((o, j) => { if (j === best || !ok[j]) return; const d = R[best].score - R[j].score; if (d >= .5) { best = j; why = 3; } else if (d > -.3 && g.eyes[j] != null && g.eyes[best] != null && look(j) > look(best) + .35) { best = j; why = why || 1; } });
+    if (best !== g.pick) { use(S, k, best); g.why = why; n++; }
   }); return n;
 }
 

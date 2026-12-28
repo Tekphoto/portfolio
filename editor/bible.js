@@ -54,6 +54,8 @@ export function findVerses(B, W, given = []) {
   for (const r of R) { const q = r.v % B.half, k = q + ' ' + Math.round(r.s / 12), o = by.get(k) || by.get(q + ' ' + (Math.round(r.s / 12) - 1)) || by.get(q + ' ' + (Math.round(r.s / 12) + 1)); if (o && Math.min(o.e, r.e) >= Math.max(o.s, r.s)) { if (r.score > o.score * .45) { o.s = Math.min(o.s, r.s); o.e = Math.max(o.e, r.e); } continue; } by.set(k, { ...r, q }); }
   const all = [...by.values()], who = i => { const t = before(i, 14), last = [-1, null]; for (const [re, books] of WHO) { const m = [...t.matchAll(new RegExp(re.source, 'g'))].pop(); if (m && m.index > last[0]) { last[0] = m.index; last[1] = books; } } return last[1]; };
   for (const r of all) { r.cue = CUE.test(before(r.s + 3, 12)) || /^['‘"“]/.test(W[r.s]) || /^['‘"“]/.test(W[r.s - 1] || ''); const b = who(r.s + 3); r.fit = r.score + (b?.includes(B.refs[r.q][0]) ? 3 : 0); }
+  // a reference said out loud, like "Mark 4:39 says", settles which of two books with the same words it is
+  const T = W.join(' '), told = [...T.matchAll(REF)].map(m => ({ r: readRef(m[0]), i: T.slice(0, m.index).split(' ').length - 1 })).filter(x => x.r); if (told.length) for (const r of all) { const b = B.refs[r.q]; if (told.some(x => x.r[0] === b[0] && x.r[1] === b[1] && b[2] >= x.r[2] - 1 && b[2] <= (x.r[3] || x.r[2]) + 1 && r.s - x.i < 30 && x.i - r.e < 12)) r.fit += 9; }
   const out = [], hit = (a, b) => Math.min(a.e, b.e) - Math.max(a.s, b.s) + 1, near = r => out.some(o => o.r[0] === B.refs[r.q][0] && o.r[1] === B.refs[r.q][1]);
   // a reference written in the script comes first
   for (const g of given) { const L = g.words.map(w => ids(B, w)[0]).filter(x => x != null), a = L.length > 1 && align(B, I, 0, W.length, 0, L); if (!a || a.n < Math.max(2, L.length * .5) || out.some(o => hit(o, a) > 0)) continue;
@@ -63,7 +65,7 @@ export function findVerses(B, W, given = []) {
     let best = null; for (const r of all) { if (r.used || out.some(o => hit(o, r) > Math.min(2, r.n * .3))) continue; r.now = r.fit + (near(r) ? 3 : 0); if (!best || r.now > best.now) best = r; }
     if (!best) break; best.used = 1; const r = best, len = r.e - r.s + 1;
     const rivals = all.filter(o => o !== r && o.q !== r.q && hit(o, r) >= len * .6 && (o.fit + (near(o) ? 3 : 0)) > r.now - 2.6), uniq = !rivals.length;
-    const strong = r.score >= 23 && r.n >= 7 && r.dense >= .6, mid = r.score >= 16 && r.n >= 6 && r.dense >= .65 && (r.cue || (r.long >= 6 && r.part > .5)) || r.score >= 18 && r.n >= 8 && r.dense >= .7, short = r.score >= 13 && r.n >= 5 && r.long >= 5 && r.cue && r.dense > .8;
+    const strong = r.score >= 23 && r.n >= 7 && r.dense >= .6, mid = r.score >= 16 && r.n >= 6 && r.dense >= .65 && (r.cue || (r.long >= 6 && r.part > .5)) || r.score >= 18 && r.n >= 8 && r.dense >= .7 && (r.cue || r.long >= 6 || r.score >= 21 || r.part > .45), short = r.score >= 13 && r.n >= 5 && r.long >= 5 && r.cue && r.dense > .8;
     if (!(strong || mid || short || (r.score >= 15 && r.n >= 5 && r.dense >= .6))) continue;
     out.push({ r: [...B.refs[r.q]], q: r.q, s: r.s, e: r.e, score: r.score, sure: (strong || mid || short) && uniq ? 1 : 0, ...(uniq ? {} : { alt: rivals.sort((a, b) => b.fit - a.fit).slice(0, 4).map(o => B.refs[o.q]) }) });
   }

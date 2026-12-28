@@ -5,10 +5,18 @@ import { caption, title, verse, cover, roll, setType, loadType } from './draw.js
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
 import { under } from './music.js';
+import { mixIn } from './fx.js';
+import { SMALL, grey, slide, calm, size, SHAKY, spotIn } from './motion.js';
 import { askAgain, smallWords } from './script.js';
 
 // iPhones on iOS 18 can read and write pictures, but not sound. They borrow a small sound reader, newer phones never load it.
 export const LENT = !('AudioDecoder' in globalThis); let lent; const ears = () => LENT ? lent ||= import('./ears.js').then(e => e.lendEars()).catch(e => { lent = null; throw new Error('A part of the page did not download over the network. Check your connection and try again.'); }) : null;
+// A take filmed in the app comes in little pieces with no length written down. Put it in order, without touching the picture or the sound.
+export async function tidyFilm(raw, name) {
+  if (raw.size > (LENT ? 150 : 500) * 1048576) throw new Error('long take, kept as it is');
+  const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(raw) }), out = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: false }), target: new M.BufferTarget() });
+  const c = await M.Conversion.init({ input, output: out, showWarnings: false }); if (!c.isValid || c.discardedTracks?.length) throw new Error('not a plain copy'); await c.execute(); return new File([out.target.buffer], name + '.mp4', { type: 'video/mp4' });
+}
 export async function openClip(file) {
   await ears();
   const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) });
@@ -107,7 +115,8 @@ export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted
   try { fix = await recheck(await relisten(fix, db, dur, ask, real), dur, ask, real); fix = await askAgain(fix, lines, dur, ask); } catch (e) { console.warn('one listen only', e.message); }
   stopWorker(); // give the memory back before any video work
   const th = level(db), voiced = (a, b) => { let n = 0; for (let t = Math.round(a * 100); t < b * 100; t++) if (db[t] > th) n++; return n / 100; };
-  return spell(brand(smallWords(snap(fix, db, dur), lines, voiced), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), p: +w.p.toFixed(2) }));
+  const loudOf = w => { let s = 0, n = 0; for (let t = Math.round(w.a * 100); t < w.b * 100; t++) if (db[t] > th - 12) { s += db[t]; n++; } return n ? { v: Math.round(s / n) } : {}; }; // how loud each word is, to tell when a take fades away
+  return spell(brand(smallWords(snap(fix, db, dur), lines, voiced), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), p: +w.p.toFixed(2), ...loudOf(w) }));
 }
 
 // For a phone the listening part does not fit on: every stretch of voice counts as one word without a name, so the pauses can still be cut.
@@ -150,7 +159,7 @@ export async function save(clip, P, pages, opt, tick, signal) {
     const sinks = new Map(C.map(c => [c, c.audio && new M.AudioSampleSink(c.audio)])), sink = anySound;
     const sound = async () => {
       if (!sink && !bed) return; const send = async (X, n) => { for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(X[0].subarray(a, a + m)); d.set(X[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); } };
-      const raw = bed && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
+      const fx = opt.fx?.length ? opt.fx : null, raw = (bed || fx) && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
       const voice = opt.voice && sink ? new Float32Array(frames * 1600) : null;
       if (sink) for (const p of P) {
         signal.throwIfAborted(); const c = inPart(C, p.s), sk = sinks.get(c), from = p.s - c.at, upto = p.e - c.at; let n = p.n * 48000 / FPS; const L = [new Float32Array(n), new Float32Array(n)]; let run = [], at = 0, len = 0, rate = 0;
@@ -169,10 +178,10 @@ export async function save(clip, P, pages, opt, tick, signal) {
           for (const p of P) { const l = loud[C.indexOf(inPart(C, p.s))], g = l > -60 ? 10 ** (Math.max(-15, Math.min(15, base - l)) / 20) : 1; if (Math.abs(g - 1) > .02) for (let i = p.f * 1600, e = (p.f + p.n) * 1600; i < e; i++) voice[i] *= g; }
         }
         await cleanVoice(voice, () => signal.throwIfAborted());
-        if (bed) { const X = [voice, Float32Array.from(voice)]; under(X, bed, opt.music.gain); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
+        if (bed || fx) { const X = [voice, Float32Array.from(voice)]; if (bed) under(X, bed, opt.music.gain, opt.music.duck); if (fx) mixIn(X, fx); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
       }
       // without the voice cleanup the music follows how loud he really is
-      if (raw) { const l = sink ? lufs(raw[0]) : -19; under(raw, bed, opt.music.gain * (sink ? Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20)) : 1)); await send(raw, raw[0].length); }
+      if (raw) { const l = sink && !opt.silent ? lufs(raw[0]) : -19; const g = sink && !opt.silent ? Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20)) : 1; if (bed) under(raw, bed, opt.music.gain * g, opt.music.duck); if (fx) mixIn(raw, fx, g); await send(raw, raw[0].length); }
       as.close();
     };
     const picture = async () => {
@@ -181,11 +190,11 @@ export async function save(clip, P, pages, opt, tick, signal) {
         if (!c.video) { for (const p of run) for (let k = 0; k < p.n; k++) yield [null, c]; continue; }
         const want = (function* () { for (const p of run) for (let k = 0; k < p.n; k++) yield p.s - c.at + (k + .5) / FPS; })(); for await (const s of new M.VideoSampleSink(c.video).samplesAtTimestamps(want)) yield [s, c]; } };
       const when = typeof opt.grade === 'function' ? P.flatMap(p => Array.from({ length: p.n }, (_, k) => p.s + (k + .5) / FPS)) : null, light = when ? k => opt.grade(when[k]) : () => opt.grade;
-      const box = new Map(C.map(c => [c, cover(c.w, c.h, W, H)])), over = overlay(opt.rolls || [], W, H); let n = 0, drawn = false;
+      const box = new Map(C.map(c => [c, cover(c.w, c.h, W, H)])), put = (b, f) => f ? [(b[0] - f.x * W) * f.z, (b[1] - f.y * H) * f.z, b[2] * f.z, b[3] * f.z] : b, over = overlay(opt.rolls || [], W, H); let n = 0, drawn = false;
       try {
         for await (const [s, from] of shots()) {
           signal.throwIfAborted();
-          if (s) { s.draw(c, ...box.get(from)); s.close(); drawn = true; if (grade) { grade(canvas, W, H, light(n)); c.drawImage(gl, 0, 0); } } else if (!drawn || !clip.video) { c.fillStyle = clip.video ? '#000' : '#191512'; c.fillRect(0, 0, W, H); }
+          if (s) { const f = opt.view?.(n) || null; s.draw(c, ...put(box.get(from), f)); s.close(); drawn = true; if (grade) { const lk = spotIn(light(n), f); grade(canvas, W, H, opt.glow ? { ...lk, glow: opt.glow(n, f) } : lk); c.drawImage(gl, 0, 0); } } else if (!drawn || !clip.video) { c.fillStyle = clip.video ? '#000' : '#191512'; c.fillRect(0, 0, W, H); }
           await over.draw(c, n / FPS);
           if (opt.title) title(c, W, H, opt.title, n / FPS);
           if (opt.verses?.length) verse(c, W, H, opt.verses, n / FPS, opt.verseMove, opt.room);
@@ -248,6 +257,14 @@ export async function peek(clip, times, see, k = 1, exact) {
     out.push(seen.get(id));
   }
   return out;
+}
+
+// Is this clip shaky? Three short looks first. Only a clip that shakes is read from start to end.
+export async function shake(clip, a, b, cuts = [], tick = () => {}, signal) {
+  const tall = clip.h >= clip.w, [w, h] = tall ? SMALL : [...SMALL].reverse(), c = new OffscreenCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true }), box = cover(clip.w, clip.h, w, h), sink = new M.VideoSampleSink(clip.video);
+  const read = async (from, to, tell) => { const L = []; let was = null, k = 0; for await (const s of sink.samples(from, to)) { signal?.throwIfAborted(); const t = s.timestamp; if (L.length && t - L.at(-1)[0] < .025) { s.close(); continue; } s.draw(x, ...box); s.close(); const g = grey(x.getImageData(0, 0, w, h).data), j = was && cuts.some(q => q > L.at(-1)[0] && q <= t); L.push([+t.toFixed(3), ...(was && !j ? slide(was, g, w, h) : [0, 0]), j ? 1 : 0]); was = g; if (tell && ++k % 12 === 0) { tick((t - from) / (to - from)); await 0; } } return calm(L); };
+  const n = b - a, spots = n < 5 ? [[a, b]] : [.15, .5, .82].map(q => [a + n * q, a + n * q + 1.3]), looks = []; for (const s of spots) looks.push(size(await read(...s)).rms); looks.sort((p, q) => p - q); if (looks[looks.length >> 1] < SHAKY) return null;
+  const K = await read(a, b, true), z = size(K); return z.rms < SHAKY * .8 ? null : { K, most: z.most };
 }
 
 let known; export async function knownWords() { return known ||= fetch('./words.txt').then(r => r.text()).then(t => new Set(t.split(' '))).catch(() => null); }

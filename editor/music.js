@@ -78,5 +78,14 @@ let last = null;
 export async function bed(id, n, own) { const key = id + n + (own?.name || '') + (own?.size || ''); if (last?.key === key) return last.D; const x = await open(id, own); last = { key, D: fit(x, SONGS.find(s => s.id === id), n) }; return last.D; }
 // 1 to 10. Five sits well under a voice.
 export const level = v => 10 ** ((-8 + (v - 5) * 2.2) / 20);
+// The music steps back while he talks and comes up again in the gaps. talk is a list of [from, to] in the finished video.
+// Only a real gap counts, and it eases both ways, so it never pumps between words. The preview and the saved video follow this same line of [time, how loud].
+const LOW = .72, HIGH = 1.55, GAP = 1.1, DOWN = .35, UP = .7;
+export function duck(talk, total) {
+  const T = []; for (const [a, b] of talk) { const z = T.at(-1); if (z && a - z[1] < GAP) z[1] = Math.max(z[1], b); else T.push([a, b]); } if (!T.length) return [[0, 1]];
+  const L = []; T.forEach(([a, b], i) => { if (a > DOWN + .1) L.push(...(i ? [] : [[0, HIGH]]), [a - DOWN, HIGH], [a, LOW]); else L.push([0, LOW]); L.push([b + .15, LOW]); const n = T[i + 1], room = (n ? n[0] - DOWN : total) - b - .15; if (room > .2) L.push([b + .15 + Math.min(UP, room), HIGH]); });
+  return L.filter((p, i) => !i || p[0] > L[i - 1][0] + 1e-4);
+}
+export const follow = L => { let i = 0; return t => { if (t < L[i][0]) i = 0; while (i < L.length - 1 && L[i + 1][0] <= t) i++; const a = L[i], b = L[i + 1]; if (!b || t <= a[0]) return a[1]; const k = (t - a[0]) / (b[0] - a[0]); return a[1] + (b[1] - a[1]) * k * k * (3 - 2 * k); }; };
 // Adds the music under the voice, and rounds off anything too loud.
-export function under(voice, D, g) { for (let c = 0; c < voice.length; c++) { const v = voice[c], d = D[c]; for (let i = 0; i < v.length; i++) { const y = v[i] + d[i] * g, a = Math.abs(y); v[i] = a > .84 ? Math.sign(y) * (.84 + .1 * Math.tanh((a - .84) / .1)) : y; } } }
+export function under(voice, D, g, line) { const at = line ? follow(line) : () => 1; for (let c = 0; c < voice.length; c++) { const v = voice[c], d = D[c]; let k = 1; for (let i = 0; i < v.length; i++) { if (i % 240 === 0) k = g * at(i / 48000); const y = v[i] + d[i] * k, a = Math.abs(y); v[i] = a > .84 ? Math.sign(y) * (.84 + .1 * Math.tanh((a - .84) / .1)) : y; } } }

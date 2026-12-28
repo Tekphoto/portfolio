@@ -7,6 +7,7 @@ Anton, Archivo Black, Bangers, Bebas Neue, Lora, Montserrat, Oswald, Poppins and
 Face reading by MediaPipe Face Landmarker, Google, Apache 2.0
 Noise removal by RNNoise, Xiph and Shiguredo, BSD and Apache 2.0
 Lettering reader: Tesseract and its English data, Apache 2.0, web build by the tesseract.js project
+Reading voice: Kokoro 82M by hexgrad, Apache 2.0, 8 bit copy by the kokoro onnx project, MIT. It says words with the Misaki dictionaries, Apache 2.0, and the CMU Pronouncing Dictionary by Carnegie Mellon University. Full texts in lib/voice-license.txt
 Verse finder: made from the King James Version (CrossWire Bible Society text) and the World English Bible, both public domain. Only the reference is ever shown.
 Songs: all 26 were written for this app and may be used in any video, business videos too. The ones with real singers ask for one credit line in the video description, and the app has a button to copy it. Singers: epic-choir by thepok, from VocalSet (Wilkins, Seetharaman, Wahl, Pardo 2018), CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, https://doi.org/10.5281/zenodo.1442513, changed. Details in music/songs.txt
 
@@ -51,3 +52,6 @@ The Life and Passion of Jesus Christ, 1905. https://archive.org/details/the_life
 
 Clips from Pexels and Pixabay
 Only when a person puts in their own free key. Those clips come from pexels.com and pixabay.com under each site's own license, and the editor lists the maker and the page of every clip.
+
+Sound effects
+Made with code for this editor. Nobody else owns them, so no credit is needed.

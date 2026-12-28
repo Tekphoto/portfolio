@@ -27,7 +27,7 @@ export function arrange(S, order) {
   // a stretch of words stays one stretch: if something was put inside it, it ends there
   const span = (a, b) => { let s = -1, e = -1; for (let i = a; i <= b; i++) { const k = to.get(i); if (k == null) continue; if (s < 0) s = e = k; else if (k === e + 1) e = k; else break; } return s < 0 ? null : [s, e]; };
   S.words = order.map(o => W[o]); S.keep = keep;
-  S.takes = (S.takes || []).map(t => { const opts = t.opts.map(o => o.filter(i => to.has(i)).map(i => to.get(i))), one = opts[t.pick], left = opts.filter(o => o.length); return one.length && left.length > 1 ? { ...t, opts: left, pick: left.indexOf(one), eyes: left.length === opts.length ? t.eyes : undefined } : null; }).filter(Boolean).sort((a, b) => a.opts[a.pick][0] - b.opts[b.pick][0]);
+  S.takes = (S.takes || []).map(t => { const opts = t.opts.map(o => o.filter(i => to.has(i)).map(i => to.get(i))), one = opts[t.pick], left = opts.filter(o => o.length); return one.length && left.length > 1 ? { ...t, opts: left, pick: left.indexOf(one), rough: left.length === opts.length ? t.rough : undefined, eyes: left.length === opts.length ? t.eyes : undefined } : null; }).filter(Boolean).sort((a, b) => a.opts[a.pick][0] - b.opts[b.pick][0]);
   if (S.broll) S.broll = { ...S.broll, items: S.broll.items.map(v => { const r = span(v.i0, v.i1); return r && { ...v, i0: r[0], i1: r[1] }; }).filter(Boolean).sort((a, b) => a.i0 - b.i0) };
   if (S.vs?.add) S.vs = { ...S.vs, add: S.vs.add.map(v => { const r = span(v.s, v.e); return r && { ...v, s: r[0], e: r[1] }; }).filter(Boolean) };
 }
