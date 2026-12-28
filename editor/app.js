@@ -1,15 +1,20 @@
 import { lines, pieces, pages, length, FPS, spell, stamps, recheck } from './plan.js';
 import { openBible, findVerses, scriptRefs, readRef, say as refText } from './bible.js';
 import { findTakes, applyTakes, use } from './takes.js';
-import { parseScript, applyScript, namesIn, periodOf } from './script.js';
+const applyScript = (S, lines, known) => { J.inOrder(S, () => matchIt(S, lines, known)); J.tidy(S); }, findRepeats = S => J.inOrder(S, () => applyTakes(S, findTakes(S.words, known)));
+import { parseScript, applyScript as matchIt, namesIn, periodOf } from './script.js';
 import { SONGS, KINDS, CREDIT, pickSong, bed, level } from './music.js';
 import { moments, pickByEyes, guests } from './eyes.js';
 import { makeGrader, readLight, decide, parseCube, signature, differ } from './grade.js';
 import * as B from './broll.js';
+import * as J from './join.js';
+import * as K from './stock.js';
+const rights = f => f.site ? K.rights(f) : B.rights(f), pageOf = f => f.page || B.page(f.id);
 import { caption, title, verse, roll, cover, TITLE, measure, LOOK, FONTS, face, setType, loadType } from './draw.js';
 const E = () => import('./engine.js');
 // iPhone and iPad. Safari there has its own rules for sound, saving and picking videos.
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const LENT = !('AudioDecoder' in window); // iOS 18: the sound is read by a part of this page, see ears.js
 const $ = id => document.getElementById(id), el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; };
 const HAT = .4; // how far a hat stands above the forehead, as a part of the face
 const SCREENS = ['home', 'work', 'edit', 'done', 'oops'];
@@ -73,6 +78,15 @@ const say = (t, n) => { $('workTitle').textContent = t; if (n) $('workNote').tex
 const bar = p => { $('bar').style.width = `${Math.max(2, Math.min(100, p * 100))}%`; };
 function trouble(e) { if (e?.name === 'AbortError') return; console.error(e); $('oopsText').textContent = /fetch|network/i.test(e?.message) ? 'The connection dropped. Check your Wi Fi and try again.' : e?.message || 'Something went wrong. Please try again.'; show('oops'); }
 
+// ---------- added clips ----------
+// Clips he put into this edit after the first one. S.adds says which, here are the open files: id > { file, url, clip }
+const parts = new Map(), addAt = t => J.addOf(S, t), srcOf = t => { const a = addAt(t); return a ? { url: parts.get(a.id)?.url || '', at: a.at } : { url, at: 0 }; };
+const joined = () => ({ ...clip, parts: [{ ...clip, at: 0 }, ...(S.adds || []).map(a => ({ ...parts.get(a.id).clip, at: a.at }))] });
+async function getAdds(X) { // open them again. One that is gone from the phone leaves the edit, the rest stays
+  for (const x of parts.values()) URL.revokeObjectURL(x.url); parts.clear(); S.lost = 0;
+  for (const a of [...(S.adds || [])]) try { const k = await X.store('readonly', s => s.get(a.key)), f = k?.all ? new File([k.all], k.name || 'clip', { type: k.type }) : k, c = await X.openClip(f); if (!clip.video) c.video = null; parts.set(a.id, { file: f, url: URL.createObjectURL(f), clip: c }); } catch (e) { console.warn('an added clip is gone', e?.message); J.takeOut(S, a.id); S.lost++; }
+}
+
 // ---------- the automatic first edit ----------
 async function begin(f) {
   file = f; S = clip = null; stopper = new AbortController(); const sig = stopper.signal; busy = true; awake(true);
@@ -85,21 +99,24 @@ async function begin(f) {
       say('Reading the sound'); const pcm = await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); });
       say('Getting ready to listen'); bar(0);
       let heard; try { heard = JSON.parse(LS.get('heard ' + f.size)) || undefined; } catch { }
-      const words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names());
-      S = { v: 6, words, keep: {}, trim: [0, clip.dur], captions: true, middle: LOOK.middle }; fresh = 2;
+      const tries = LENT && IOS ? +(LS.get('ears ' + f.size) || 0) : 0; let words, deaf = tries > 1; // twice the page went away while listening: this phone has no room for it
+      if (LENT && IOS) LS.set('ears ' + f.size, tries + 1);
+      if (!deaf) try { words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names(), parseScript(older?.script || LS.get('script')).lines); } catch (e) { LS.del('ears ' + f.size); if (!LENT || !IOS || e?.name === 'AbortError' || /fetch|network|download/i.test(e?.message)) throw e; console.warn('no listening', e?.message); X.stopWorker(); deaf = true; }
+      LS.del('ears ' + f.size); if (deaf) words = X.bySound(pcm);
+      S = { v: 6, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }) }; fresh = 2;
       if (older) { for (const k of ['trim', 'captions', 'look', 'voice', 'title', 'type']) if (older[k] != null && older[k] !== '') S[k] = older[k]; S.again = 1; }
     }
     bible = await openBible().catch(e => { console.warn('no verses', e?.message); return null; }); sig.throwIfAborted();
-    undo = []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < sc.length / 4) { S.words = JSON.parse(raw); delete S.match; delete S.script; applyTakes(S, findTakes(S.words, known)); } } else applyTakes(S, findTakes(S.words, known)); }
+    undo = []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh && !S.deaf) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < sc.length / 4) { S.words = JSON.parse(raw); delete S.match; delete S.script; findRepeats(S); } } else findRepeats(S); }
     const typed = LS.get('script') || '', mine = parseScript(typed).lines;
-    if (!fresh && (redo || (mine.length && typed !== S.script))) { // an edit from before: go over it with today's rules, and with a script he added since. Undo brings the old one back.
+    if (!fresh && !S.deaf && (redo || (mine.length && typed !== S.script))) { // an edit from before: go over it with today's rules, and with a script he added since. Undo brings the old one back.
       const was = redo || JSON.stringify(S), clean = () => { for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } delete S.match; }, own = S.script; let ok = false;
       for (const t of [typed, own]) { const sc = parseScript(t || '').lines; if (!sc.length || ok) continue; clean(); applyScript(S, sc, known); if (S.match.said >= sc.length / 4) { ok = true; S.script = t; if (t === typed && !S.title) S.title = parseScript(t).title || LS.get('title') || ''; } }
-      if (ok || redo) { if (!ok) { clean(); delete S.script; applyTakes(S, findTakes(S.words, known)); } S.again = ok && S.script === typed && typed !== own ? 2 : 1; undo.push(was); fresh = 1; S.light = null; } else S = JSON.parse(was);
+      if (ok || redo) { if (!ok) { clean(); delete S.script; findRepeats(S); } S.again = ok && S.script === typed && typed !== own ? 2 : 1; undo.push(was); fresh = 1; S.light = null; } else S = JSON.parse(was);
     }
     S.look ||= { style: setup.style, cam: 'auto' };
     if (older) undo.push(JSON.stringify({ ...older, v: 6, type: older.type || typeOf(LOOKS.bold), look: older.look || S.look }));
-    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto' }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
+    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto' }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
     if (!S.seen || S.light?.v !== 2) { keep(); await look(X, sig); if (fresh) { pickByEyes(S, use); guests(S, use); } } show1();
     await getRolls(X); if (!S.broll) { planRolls(); if (S.broll.items.length) await fillRolls(X, sig); } openEdit();
   } catch (e) { const X = await E().catch(() => null); X?.stopWorker(); show1(); trouble(e); }
@@ -107,11 +124,14 @@ async function begin(f) {
 }
 // Look at a few still moments: his eyes, and where his chin is so captions stay clear of it. The edit works without this too.
 let lutNow; async function myLut() { if (lutNow === undefined) lutNow = await E().then(X => X.store('readonly', s => s.get('lut'))).then(t => t ? parseCube(t) : null).catch(() => null); return lutNow; }
-const gradeNow = t => { const l = S.look || {}, all = S.light?.[l.cam || 'auto'] || { gain: [1, 1, 1] }, d = all.scenes?.reduce((x, s) => t >= s.from ? s : x, all.scenes[0]) || all; return l.style === 'off' ? { flip: !!l.flip, film: 0 } : { ...d, film: l.style === 'standard' ? 0 : l.style === 'moody' ? 2 : 1, flip: !!l.flip, lut: d.log ? lutNow : null }; };
-async function look(X, sig) {
+const flipAt = a => a ? a.flip ?? !!S.look?.flip : !!S.look?.flip;
+const gradeNow = t => { const a = addAt(t), flip = flipAt(a), l = S.look || {}, all = (a ? a.light : S.light)?.[l.cam || 'auto'] || { gain: [1, 1, 1] }, d = all.scenes?.reduce((x, s) => t - (a?.at || 0) >= s.from ? s : x, all.scenes[0]) || all; return l.style === 'off' ? { flip, film: 0 } : { ...d, film: l.style === 'standard' ? 0 : l.style === 'moody' ? 2 : 1, flip, lut: d.log ? lutNow : null }; };
+// It reads one clip at a time: C is the file, T the words that are in it. For the first clip T is the edit itself.
+async function look(X, sig, C = clip, T = S) {
+  const S = T, main = T === globalS(), clip = C, near = main ? J.only(S, null) : S;
   say('Checking your eyes and your framing'); bar(0);
   try {
-    const Y = await import('./eyes.js'), Z = await import('./flip.js'), marks = []; await Y.openEyes(); const T = moments(S, clip.dur); let n = 0;
+    const Y = await import('./eyes.js'), Z = await import('./flip.js'), marks = []; await Y.openEyes(); const T = moments(near, clip.dur); let n = 0;
     const stills = [], sigs = [], crowd = [], seenAt = new Set();
     const F = await X.peek(clip, T, (c, x, t) => { sig?.throwIfAborted(); bar(++n / T.length); const f = Y.readFace(c); if (!seenAt.has(t)) { seenAt.add(t); sigs.push({ t, s: signature(c), l: readLight(x, f, 14) }); if (Y.company(c)) crowd.push(+t.toFixed(2)); } if (marks.length < 30) marks.push(Z.hat(x, f)); return f && { ...f, t }; });
     // one glimpse of somebody else isn't proof: look closer around it
@@ -126,27 +146,27 @@ async function look(X, sig) {
     if (S.look.flip == null) {
       let r = Z.reversed(marks);
       if (r == null && known) try { say('Looking for lettering'); const at = [.12, .35, .6, .85].map(k => clip.dur * k), shots = await X.peek(clip, at, c => { const k = new OffscreenCanvas(c.width, c.height); k.getContext('2d').drawImage(c, 0, 0); return k; }, 2); sig?.throwIfAborted(); r = await Z.readLetters(shots.filter(Boolean), known); Z.closeReader(); } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no lettering check', e?.message); }
-      S.look.sawHat = r == null ? 0 : r ? 2 : 1; S.look.flip = r ?? LS.get('flip') === '1';
+      S.look.sawHat = r == null ? 0 : r ? 2 : 1; S.look.flip = r ?? (main ? LS.get('flip') === '1' : null);
     }
     const lut = await myLut(); const light = (mode, lut) => { const d = decide(stills, mode, lut); if (parts.length > 1 && parts.length < 40) d.scenes = parts.filter(p => p.l.length).map(p => ({ from: p.from, ...decide(p.l, mode === 'log' || d.log ? 'log' : 'normal', lut) })); return d; }; S.light = { v: 2, auto: light(undefined, lut), log: light('log', lut), normal: light('normal') };
-    const u = [...new Map(F.filter(Boolean).map(f => [f.t, f])).values()], R = Y.rate(u); S.crowd = crowd; S.looks = seenAt.size; S.seen = u.map((f, i) => ({ t: +f.t.toFixed(2), r: R[i] == null ? null : +R[i].toFixed(2) }));
+    const u = [...new Map(F.filter(Boolean).map(f => [f.t, f])).values()], R = Y.rate(u); const later = f => main && J.addOf(S, f.t ?? f); S.crowd = [...crowd, ...(S.crowd || []).filter(later)]; S.looks = seenAt.size; const old = (S.seen || []).filter(later); S.seen = u.map((f, i) => ({ t: +f.t.toFixed(2), r: R[i] == null ? null : +R[i].toFixed(2) })).concat(old);
     const hats = u.filter(f => f.top > 0).map(f => f.top - (f.chin - f.top) * HAT).sort((a, b) => a - b); S.room = hats.length > 3 ? +Math.max(.01, hats[Math.floor(hats.length * .2)]).toFixed(3) : 0;
     const c = u.map(f => f.chin).sort((a, b) => a - b); if (c.length > 3) S.middle = +Math.max(LOOK.middle, Math.min(.82, c[Math.floor(c.length * .85)] + .11)).toFixed(3);
   } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no eye check', e?.message); S.seen ||= []; }
 }
 $('stop').onclick = () => { stopper.abort(new DOMException('stop', 'AbortError')); if (!saving) home(); };
-let saving = false;
+let saving = false; function globalS() { return S; }
 
 // ---------- edit screen ----------
 const V = [$('v0'), $('v1')]; let cur = 0, at = 0, k = 0, playing = false, ready = -1, capCtx = $('cap').getContext('2d'), rows = [], W, H;
 function openEdit() {
   if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(file);
-  for (const v of V) { v.src = url; v.load(); }
+  for (const v of V) { v.dataset.u = v.src = url; v.load(); }
   [W, H] = clip.h >= clip.w ? [1080, 1920] : [1920, 1080]; $('stage').classList.toggle('wide', W > H); $('stage').classList.toggle('voice', !clip.video);
   $('cap').width = $('pic').width = $('over').width = W / 2; $('cap').height = $('pic').height = $('over').height = H / 2;
   try { painter ||= makeGrader($('pic')); } catch (e) { console.warn(e.message); } $('stage').classList.toggle('plain', !painter);
-  for (const v of V) { v.onseeked = v.onloadeddata = () => { if (!playing) paint(); }; }
-  for (const v of V) { let again = 0; v.onerror = () => { if (v.src && !saving && again++ < 4) setTimeout(() => { if (saving) return; v.src = url; v.load(); if (!playing) { ready = -1; go(at); } }, 300 * again); }; } // a phone short on video readers can refuse the second one at first
+  for (const v of V) { v.onseeked = v.onloadeddata = () => { if (!playing) paint(); }; v.onloadedmetadata = () => { if (v.want && Math.abs(v.currentTime - v.want) > .05) v.currentTime = v.want; }; }
+  for (const v of V) { let again = 0; v.onerror = () => { if (v.src && !saving && again++ < 4) setTimeout(() => { if (saving) return; v.src = v.dataset.u; v.load(); if (!playing) { ready = -1; go(at); } }, 300 * again); }; } // a phone short on video readers can refuse the second one at first
   show('edit'); loadType(S.type).then(() => { change(); go(0); });
 }
 // ---------- verses ----------
@@ -174,43 +194,46 @@ function list() {
   if (!S.words.length) { L.append(el('p', 'none', 'I heard no words in this one, so nothing was cut. Use Trim ends to cut the start and the end.')); L.firstChild.style.padding = '16px 6px'; return; }
   const T = S.takes || [], of = new Map(), first = new Map(); // which unused take a word belongs to
   T.forEach((t, k) => { t.opts.forEach((o, j) => { if (j !== t.pick) for (const i of o) if (!of.has(i)) of.set(i, k); }); first.set(t.opts[t.pick][0], k); });
-  const kind = i => of.has(i) && S.words[i].cut ? 'take' + of.get(i) : first.has(i) ? 'first' + i : S.words[i].auto && S.words[i].cut && !S.words[i - 1]?.auto && S.words[i].a - (S.words[i - 1]?.b ?? -9) > .3 ? 'aside' : '';
+  const kind = i => of.has(i) && S.words[i].cut ? 'take' + of.get(i) : first.has(i) ? 'first' + i : S.words[i].auto && S.words[i].cut && !S.words[i - 1]?.auto && Math.abs(S.words[i].a - (S.words[i - 1]?.b ?? -9)) > .3 ? 'aside' : '';
+  if (S.lost) L.append(el('p', 'note', 'A clip you added is no longer on this phone, so I took it out. Add it again to bring it back.'));
+  if (S.deaf) { const b = el('button', 'gap takes', 'The listening part did not fit on this phone. I cut the pauses, but there are no captions and repeated lines stay in'); b.append(el('b', '', 'Try again')); b.onclick = async () => { const f = file; LS.del(keyOf(f)); await (await E()).store('readwrite', s => s.delete(keyOf(f))).catch(() => {}); begin(f); }; L.append(b); }
   if (S.again) L.append(el('p', 'note', S.again === 2 ? 'I matched this clip to your script. Undo brings your earlier edit back.' : 'I went over this clip again and changed the cut. Undo brings your earlier edit back.'));
   if (!S.title) { const b = el('button', 'gap takes', 'No opening title yet'); b.append(el('b', '', 'Add one')); b.onclick = () => { $('lookBtn').click(); $('titleText').focus(); }; L.append(b); }
   if (S.broll?.items.length) { const I = S.broll.items, no = I.filter(v => !has(v)).length, b = el('button', 'gap takes', no ? `${I.length - no} of ${I.length} B roll clips in place. Your ${clip.video ? 'face stays' : 'words stay'} where nothing fits` : `${I.length} B roll ${I.length === 1 ? 'clip' : 'clips'} in place`); b.append(el('b', '', 'See them')); b.onclick = () => $('broll').click(); L.append(b); }
-  if (S.match) { const m = S.match, b = el('button', 'gap takes', m.missing.length ? `Heard ${m.said} of your ${m.of} script lines` : 'Heard every line of your script'); if (m.missing.length) { b.append(el('b', '', 'See missing')); b.onclick = () => { const d = el('div'); m.missing.forEach(x => d.append(el('p', 'miss', x))); sheet(head("Script lines I didn't hear"), d, btn('Done', shut, 'go')); }; } else b.disabled = true; L.append(b); }
+  if (S.match) { const m = S.match, b = el('button', 'gap takes', m.missing.length ? `Heard ${m.said} of your ${m.of} script lines` : 'Heard every line of your script'); if (m.missing.length) { b.append(el('b', '', 'See missing')); b.onclick = () => { const d = el('div'); m.missing.forEach(x => d.append(el('p', 'miss', x))); sheet(head("Script lines I didn't hear"), d, el('p', '', 'You can film them now and add that clip.'), two(btn('Add a clip', () => $('addBtn').click()), btn('Done', shut, 'go'))); }; } else b.disabled = true; L.append(b); }
   if (S.match) { const runs = []; S.words.forEach((w, i) => { if (!w.off) return; const p = S.words[i - 1]; if (p?.off && !!p.cut === !!w.cut) runs[runs.length - 1].push(w); else runs.push([w]); });
     for (const on of [true, false]) { const R = runs.filter(r => !!r[0].cut === on && r.filter(w => /[a-z]/i.test(w.w)).length > 1), one = R.length === 1; if (!R.length) continue;
       const b = el('button', 'gap takes', on ? `I cut ${one ? 'one part' : R.length + ' parts'} that ${one ? "isn't" : "aren't"} in your script` : `I kept ${one ? 'one change' : R.length + ' changes'} you made to your script`); b.append(el('b', '', on ? (one ? 'Put it back' : 'Put all back') : one ? 'Cut it' : 'Cut all')); b.onclick = () => edit(() => R.forEach(r => r.forEach(w => { if (on) delete w.cut; else w.cut = w.auto = 1; }))); L.append(b); } }
   if (T.length) L.append(el('p', 'note', `You said ${T.length === 1 ? 'one line' : T.length + ' lines'} more than once. I kept ${S.match ? 'the take that fits your script best' : 'the last full take of each'}${T.some(t => t.why === 1) ? ', or the one where you look at the camera' : ''}${T.some(t => t.why === 2) ? ', or the one with only you in the picture' : ''}.`));
-  let prev = 0, clear = true, told = false, guest = false; const vs = versesOn() ? verses() : []; let vk = 0, bk = 0; const bs = [...(S.broll?.items || [])].sort((a, b) => a.i0 - b.i0);
+  let prev = 0, clear = true, told = false, guest = false, inClip = null; const vs = versesOn() ? verses() : []; let vk = 0, bk = 0; const bs = [...(S.broll?.items || [])].sort((a, b) => a.i0 - b.i0);
   lines(S.words, i => first.has(i) || (kind(i) !== kind(i - 1) && (kind(i) + kind(i - 1)).includes('take')) || (!!S.words[i].off !== !!S.words[i - 1]?.off && !(S.words[i].cut && S.words[i - 1]?.cut))).forEach(l => {
     const ws = S.words.slice(l.i, l.i + l.n), k = kind(l.i);
     if (k.startsWith('take')) { prev = ws[ws.length - 1].b; clear = false; return; }
     const all = ws.every(w => w.cut), aside = all && ws.every(w => w.auto);
-    if (clear && !aside && ws[0].a - prev > .3) L.append(gapRow(l.i, l.i ? 'Pause' : 'Quiet start'));
+    if (clear && !aside && ws[0].a - prev > .3 && addAt(ws[0].a) === addAt(prev)) L.append(gapRow(l.i, l.i ? 'Pause' : 'Quiet start'));
     prev = ws[ws.length - 1].b; clear = !all;
     const flip = () => edit(() => ws.forEach(w => { all ? delete w.cut : w.cut = 1; }));
     if (aside) { const b = el('button', 'gap', `${ws.some(w => w.off) && ws.filter(w => /[a-z]/i.test(w.w)).length > 1 ? 'Not in your script, cut:' : 'Cut'} “${ws.map(wordOf).join(' ')}”`); b.append(el('b', '', 'Bring back')); b.onclick = flip; L.append(b); return; }
+    const mineNow = addAt(ws[0].a); if (mineNow !== inClip) { if (mineNow) { const b = el('button', 'gap takes', `Added clip: ${mineNow.name}`); b.append(el('b', '', 'Move or take out')); b.onclick = () => clipSheet(mineNow.id); L.append(b); } inClip = mineNow; }
     if (first.has(l.i)) { const t = first.get(l.i), b = el('button', 'gap takes', `${T[t].opts.length} takes, using ${T[t].pick === T[t].opts.length - 1 ? 'the last' : T[t].why === 2 ? 'the one with only you in it' : T[t].why ? 'the one with your eyes on the camera' : 'number ' + (T[t].pick + 1)}`); b.append(el('b', '', 'See takes')); b.onclick = () => takeSheet(t); L.append(b); }
     if (ws[0].off && !told) L.append(el('p', 'offs', 'Not in your script, but it stays unless you cut it:')); told = !!ws[0].off;
     for (; vk < vs.length && vs[vk].s < l.i + l.n; vk++) { const v = vs[vk]; if (v.off || v.e < l.i) continue; const b = el('button', 'gap takes', v.live ? `${v.text} on top` : `Reading ${v.text}?`); b.append(el('b', '', v.live ? 'Change' : 'Show it')); b.onclick = () => verseSheet(v.id); L.append(b); }
     for (; bk < bs.length && bs[bk].i0 < l.i + l.n; bk++) { const v = bs[bk]; if (all) continue; const b = el('button', 'gap takes', has(v) ? `B roll: ${v.film?.title || v.q || 'your clip'}` : v.none ? `No clip fits: ${v.q || 'these words'}` : `B roll: ${v.q || 'nothing picked yet'}`); b.append(el('b', '', has(v) ? 'Change or search again' : 'Pick a clip')); b.onclick = () => rollSheet(v.id); L.append(b); }
     if (!all && ws.some(w => w.guest && !w.cut) && !guest) L.append(el('p', 'offs', 'Someone else is in the picture here. Keep it or cut it:')); guest = ws.some(w => w.guest) && !all;
     const r = el('div', 'row' + (all ? ' gone' : '')), b = el('button', 'say');
-    ws.forEach((w, j) => { b.append(w.cut && !all ? el('s', '', wordOf(w)) : wordOf(w), j < ws.length - 1 ? ' ' : ''); });
+    ws.forEach((w, j) => { b.append(w.cut && !all ? el('s', '', wordOf(w)) : w.mute ? `(${wordOf(w)})` : wordOf(w), j < ws.length - 1 ? ' ' : ''); });
     b.setAttribute('aria-label', 'Fix this line: ' + ws.map(wordOf).join(' ')); b.onclick = () => lineSheet(l);
     const c = el('button', '', all ? 'Bring back' : 'Cut'); c.onclick = flip;
     r.append(b, c); L.append(r); rows.push({ r, i: l.i, n: l.n });
   });
-  const n = S.words.length; if (clear && clip.dur - S.words[n - 1].b > .3) L.append(gapRow(n, 'Quiet end'));
+  const n = S.words.length, tail = addAt(S.words[n - 1].a); if (clear && (tail ? tail.at + tail.dur : clip.dur) - S.words[n - 1].b > .3) L.append(gapRow(n, 'Quiet end'));
   L.scrollTop = top;
 }
 function gapRow(i, name) { const on = S.keep[i], b = el('button', 'gap', on ? `${name} is back in` : `${name} cut`); b.append(el('b', '', on ? 'Cut it' : 'Bring back')); b.onclick = () => edit(() => { on ? delete S.keep[i] : S.keep[i] = 1; }); return b; }
 
 // ---------- playing the cut version: two copies take turns, so the next piece is already waiting ----------
 const find = t => { let i = P.findIndex(p => t < p.o + p.n / FPS - 1e-6); return i < 0 ? P.length - 1 : i; };
-function cue(v, t) { if (IOS && v.readyState < 2 && t < .04) t = .04; if (Math.abs(v.currentTime - t) > .02) v.currentTime = t; } // an iPhone draws no picture until it is asked to move
+function cue(v, t) { const s = srcOf(t); t -= s.at; if (v.dataset.u !== s.url) { v.dataset.u = v.src = s.url; v.load(); } v.want = t; if (IOS && v.readyState < 2 && t < .04) t = .04; if (Math.abs(v.currentTime - t) > .02) v.currentTime = t; } // an iPhone draws no picture until it is asked to move
 function go(t) {
   if (!P.length) { at = 0; paint(); return; }
   at = Math.max(0, Math.min(t, length(P) - .01)); k = find(at); const p = P[k], v = V[cur];
@@ -220,8 +243,8 @@ function next() { const p = P[k + 1]; if (p) { V[1 - cur].pause(); cue(V[1 - cur
 function loop() {
   if (!playing) return; const p = P[k], v = V[cur];
   if (!p) return stopPlay();
-  const t = v.currentTime; if (!v.seeking) at = Math.max(p.o, Math.min(p.o + t - p.s, p.o + p.n / FPS));
-  if (t >= p.s + p.n / FPS - .015 || v.ended) {
+  const t = v.currentTime + srcOf(p.s).at; if (!v.seeking && v.readyState) at = Math.max(p.o, Math.min(p.o + t - p.s, p.o + p.n / FPS));
+  if ((t >= p.s + p.n / FPS - .015 && v.readyState) || v.ended) {
     if (k + 1 >= P.length) { stopPlay(); go(0); return; }
     if (ready !== k + 1) next();
     const o = V[1 - cur]; k++; cur = 1 - cur; o.classList.add('on'); o.play().catch(stopPlay); v.classList.remove('on'); v.pause(); at = P[k].o; next();
@@ -250,7 +273,7 @@ $('seek').oninput = e => { stopPlay(); go(e.target.value / 1000 * length(P)); };
 // copied at preview size first, to be safe: some Safari versions have trouble coloring straight from a playing video
 let hold; function still(v) { const c = $('pic'), k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k); hold ||= document.createElement('canvas'); if (hold.width !== w || hold.height !== h) { hold.width = w; hold.height = h; } hold.getContext('2d').drawImage(v, 0, 0, w, h); return [hold, w, h]; }
 let painter, lit; function paint() {
-  const v = V[cur]; if (painter && v.readyState >= 2 && v.videoWidth) try { const [src, w, h] = IOS ? still(v) : [v, v.videoWidth, v.videoHeight]; painter(src, w, h, gradeNow(v.currentTime)); } catch { } $('stage').classList.toggle('flip', !!S.look?.flip);
+  const v = V[cur]; if (painter && v.readyState >= 2 && v.videoWidth) try { const [src, w, h] = IOS ? still(v) : [v, v.videoWidth, v.videoHeight]; painter(src, w, h, gradeNow(v.currentTime + srcOf(P[k]?.s || 0).at)); } catch { } $('stage').classList.toggle('flip', flipAt(addAt(P[k]?.s || 0)));
   paintRoll(); const c = capCtx, w = $('cap').width, h = $('cap').height; c.clearRect(0, 0, w, h);
   if (S.title) title(c, w, h, S.title, at);
   verse(c, w, h, R, at, S.vs?.move, S.room);
@@ -278,13 +301,18 @@ function planRolls() { const old = S.broll?.items || [], c = B.placeCues(S, B.cu
 const period = () => S.broll?.period ?? (periodOf(S.script) || (S.script && scriptRefs(S.script).refs.length ? 'Bible times' : '')), era = () => B.eraOf(period());
 const saidIn = v => S.words.slice(v.i0, v.i1 + 1).filter(w => !w.cut).map(wordOf).join(' '), lastsFor = v => { let t = 0; for (let i = v.i0; i <= v.i1; i++) { const w = S.words[i]; if (!w.cut) t += w.b - w.a + .08; } return t; };
 const findFor = (v, used) => B.guess(v, used, S.broll.whole, era(), saidIn(v), lastsFor(v)), usedNow = () => new Set(S.broll.items.flatMap(v => v.film ? [v.film.id + v.film.t] : []));
-const longOf = v => { const w = S.words, t = w[v.i1].b - w[v.i0].a; return Math.min(14, Math.max(3, t + 1.5)); };
+const longOf = v => { const w = S.words, t = addAt(w[v.i1].a) === addAt(w[v.i0].a) && w[v.i1].b > w[v.i0].a ? w[v.i1].b - w[v.i0].a : lastsFor(v) + 1; return Math.min(14, Math.max(3, t + 1.5)); };
 async function putRoll(X, v, got, more) { const key = `roll ${file.size} ${fresh2()}`; await X.store('readwrite', s => s.put(got.blob, key)).catch(() => {}); blobs.set(key, { blob: got.blob, url: URL.createObjectURL(got.blob) }); Object.assign(v, { src: key, w: got.w, h: got.h, dur: got.dur, pic: got.pic || 0, fit: v.fit || 'fill' }, more); if (!more?.film) delete v.film; }
-async function fillRolls(X, sig) {
-  const todo = S.broll.items.filter(v => !has(v)), used = usedNow(); let n = 0, off = 0; show1();
+// Nothing in the films that came with the editor: look at the sites he has a key for. For Bible times or old days only when he asks for another clip, because those sites are full of today.
+async function fromSites(X, v, used, sig, tick, asked) {
+  const e = era(); if (!K.ready().length || (!asked && (e === 'b' || e === 'o'))) return false; const g = await K.guess(v, { used, era: e, said: saidIn(v), signal: sig }); if (!g) return false;
+  const got = await K.fetchClip(X, g, longOf(v), tick, sig); delete v.none; delete v.mine; delete v.name; await putRoll(X, v, got, { film: K.film(g) }); return true;
+}
+async function fillRolls(X, sig, only) {
+  const todo = S.broll.items.filter(v => !has(v) && (!only || only.has(v.id))), used = usedNow(); let n = 0, off = 0; show1();
   for (const v of todo) {
-    say(`Finding B roll, ${++n} of ${todo.length}`, 'From old films in the public domain.'); bar((n - 1) / todo.length);
-    try { const g = findFor(v, used); if (!g) { v.none = 1; continue; } delete v.none; const got = await B.fetchFilm(X, g.f, g.t, longOf(v), p => bar((n - 1 + p) / todo.length), sig); await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } }); off = 0; }
+    say(`Finding B roll, ${++n} of ${todo.length}`, K.ready().length && !(era() === 'b' || era() === 'o') ? 'From old films, Pexels and Pixabay.' : 'From old films in the public domain.'); bar((n - 1) / todo.length);
+    try { const g = findFor(v, used); if (!g) { if (await fromSites(X, v, used, sig, p => bar((n - 1 + p) / todo.length))) continue; v.none = 1; continue; } delete v.none; const got = await B.fetchFilm(X, g.f, g.t, longOf(v), p => bar((n - 1 + p) / todo.length), sig); await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } }); off = 0; }
     catch (e) { if (e?.name === 'AbortError') throw e; console.warn('no clip for', v.q, e?.message); if (++off > 1 && !S.broll.items.some(has)) break; } // no connection: leave the spots open
   }
 }
@@ -313,12 +341,12 @@ async function busyWith(text, note, f) {
 const seeRoll = v => { const q = Q.find(x => x.id === v.id); if (q) go(q.o + .05); };
 // He says this clip is wrong: it never comes back for this spot, and the next best one takes its place. With none left, his face stays.
 async function searchAgain(id) {
-  let left = false; const bad = await busyWith('Looking for a better clip', period() ? `One that fits ${period()}.` : '', async (X, sig) => {
-    const v = S.broll.items.find(v => v.id === id); if (v.film) v.not = [...new Set([...(v.not || []), v.film.id + v.film.t])]; const g = findFor(v, usedNow());
+  let left = false, look2 = false; const bad = await busyWith('Looking for a better clip', period() ? `One that fits ${period()}.` : '', async (X, sig) => {
+    const v = S.broll.items.find(v => v.id === id); if (v.film) v.not = [...new Set([...(v.not || []), v.film.id + v.film.t])]; const used = usedNow(), g = findFor(v, used); if (!g && await fromSites(X, v, used, sig, bar, true)) { if (era() === 'b' || era() === 'o') look2 = true; return; }
     if (!g) { left = true; delete v.src; delete v.film; delete v.name; delete v.mine; v.none = 1; return; }
     const got = await B.fetchFilm(X, g.f, g.t, longOf(v), bar, sig); delete v.none; delete v.mine; delete v.name; await putRoll(X, v, got, { film: { id: g.f.id, title: g.f.title, year: g.f.year, license: g.f.license, t: g.t } });
   });
-  rollSheet(id, bad || (left ? `That clip is out. I have no other one that fits these words, so ${clip.video ? 'your face stays here' : 'this spot is open'}. Try other words, look in the Internet Archive, or use your own clip.` : 'That clip is out. Here is another one.'));
+  rollSheet(id, bad || (left ? `That clip is out. I have no other one that fits these words, so ${clip.video ? 'your face stays here' : 'this spot is open'}. Try other words, tap Look for more clips, or use your own.` : look2 ? `That clip is out. This one is from ${K.SITES[S.broll.items.find(v => v.id === id).film.site].name}, so look closely that nothing modern shows.` : 'That clip is out. Here is another one.'));
 }
 function rollSheet(id, note) {
   stopPlay(); const v = S.broll.items.find(v => v.id === id); if (!v) return shut(); seeRoll(v); const again = (f, n) => { edit(f); rollSheet(id, n); }, me = () => S.broll.items.find(v => v.id === id);
@@ -326,10 +354,10 @@ function rollSheet(id, note) {
   const lab = el('label', '', 'What should it show?'), i = document.createElement('input'); i.type = 'text'; i.id = 'rollQ'; lab.htmlFor = 'rollQ'; i.value = v.q || ''; i.placeholder = 'Storm at sea'; const q = () => { const t = i.value.trim(); if (t !== (v.q || '')) edit(() => { me().q = t; }); return t; }; i.onchange = q;
   // a small moving picture of the clip, because the sheet covers the big one
   const line = el('p', '', '“' + saidIn(v) + '”'), top = el('div', has(v) ? 'see' : ''), words = el('div'); if (has(v)) { const m = document.createElement(v.pic ? 'img' : 'video'); if (!v.pic) { m.muted = m.loop = m.autoplay = m.playsInline = true; m.setAttribute('aria-label', 'The clip that shows here'); } else m.alt = 'The photo that shows here'; m.src = blobs.get(v.src).url; if (v.fit === 'all') m.style.objectFit = 'contain'; top.append(m); }
-  words.append(line, ...(note ? [el('p', '', note)] : []), ...(has(v) ? [el('p', '', v.film ? `Now showing ${v.film.title}${v.film.year ? ', ' + v.film.year : ''}. ${B.rights(v.film)}.` : 'Now showing your own clip.')] : [])); top.append(words);
+  words.append(line, ...(note ? [el('p', '', note)] : []), ...(has(v) ? [el('p', '', v.film ? `Now showing ${v.film.title}${v.film.year ? ', ' + v.film.year : ''}. ${rights(v.film)}.` : 'Now showing your own clip.')] : [])); top.append(words);
   sheet(head('B roll here'), top,
     ...(has(v) ? [btn('Wrong clip? Search again', () => { q(); searchAgain(id); }, 'full go'), el('p')] : [el('p', '', B.clash(v.q || '', saidIn(v)) && v.none ? `These words are not about ${v.q}, so ${clip.video ? 'I kept your face' : 'I left this open'}. You can still pick a clip.` : v.none ? `No clip fits these words${period() ? ` and ${period()}` : ''}, so ${clip.video ? 'your face stays' : 'this spot is open'}.` : 'No clip here yet.')]), lab, i,
-    ...([btn(B.ROAD ? 'Look in the Internet Archive' : 'Look for a scene', () => { const t = q(); if (t) filmSheet(id, t); else i.focus(); }, has(v) ? 'full' : 'full go'), el('p')]), btn('Use a clip or photo from my phone', () => { q(); own.click(); }, 'full'), own, el('p'),
+    ...([btn(B.ROAD ? 'Look for more clips' : 'Look for a scene', () => { const t = q(); if (t) filmSheet(id, t); else i.focus(); }, has(v) ? 'full' : 'full go'), el('p')]), btn('Use a clip or photo from my phone', () => { q(); own.click(); }, 'full'), own, el('p'),
     ...(has(v) ? [two(btn('Show sooner', () => again(() => { const v = me(); v.a = +((v.a || 0) - .3).toFixed(2); })), btn('Show later', () => again(() => { const v = me(); v.a = +((v.a || 0) + .3).toFixed(2); }))), two(btn('Hide sooner', () => again(() => { const v = me(); v.z = +((v.z || 0) - .3).toFixed(2); })), btn('Hide later', () => again(() => { const v = me(); v.z = +((v.z || 0) + .3).toFixed(2); }))),
       two(btn(v.fit === 'all' ? 'Fill the screen' : 'Show the whole picture', () => again(() => { const v = me(); v.fit = v.fit === 'all' ? 'fill' : 'all'; })), btn('Watch it', () => { shut(); const q = Q.find(x => x.id === id); go(Math.max(0, (q?.o || 0) - .5)); $('play').click(); }))] : []),
     two(btn('Take it out', () => { edit(() => { S.broll.items = S.broll.items.filter(v => v.id !== id); }); shut(); }), btn('Done', () => { q(); shut(); }, 'go')));
@@ -342,11 +370,15 @@ function ownSheet(id, f) {
   }, 'go')));
 }
 let looking; async function filmSheet(id, q, any) {
-  stopPlay(); looking?.abort(); const me = looking = new AbortController(), box = el('div'), n = el('p', '', B.ROAD ? 'Looking in the Internet Archive' : 'No scene here fits those words. Try one plain word, like storm, desert or prayer.'); n.setAttribute('role', 'status');
+  stopPlay(); looking?.abort(); const me = looking = new AbortController(), box = el('div'), n = el('p', '', B.ROAD ? 'Looking' : 'No scene here fits those words. Try one plain word, like storm, desert or prayer.'); n.setAttribute('role', 'status');
   sheet(head(q), n, box, two(btn('Back', () => { me.abort(); rollSheet(id); }), B.ROAD ? btn(any ? 'Only public domain' : 'Show more films', () => filmSheet(id, q, !any)) : btn('Done', shut, 'go'))); let k = 0;
   const shot = (f, t, url) => { const m = new Image(); m.loading = 'lazy'; m.alt = `${f.title} at ${clock(t)}`; m.src = url; const b = el('button'); b.append(m); b.onclick = async () => { me.abort(); const bad = await busyWith('Getting that clip', B.EXACT ? 'Only the seconds you need come down.' : 'Later moments in a film take longer.', async (X, sig) => { const v = S.broll.items.find(v => v.id === id); await putRoll(X, v, await B.fetchFilm(X, f, t, longOf(v), bar, sig), { q, film: { id: f.id, title: f.title, year: f.year, license: f.license, t }, mine: 1 }); }); rollSheet(id, bad); }; return b; };
+  const stockShot = v => { const m = new Image(); m.loading = 'lazy'; m.alt = v.title; m.src = K.picture(v); const b = el('button'), c = el('span', '', v.maker || K.SITES[v.site].name); b.append(m, c); b.onclick = async () => { me.abort(); const bad = await busyWith('Getting that clip', `From ${K.SITES[v.site].name}${v.maker ? ', by ' + v.maker : ''}.`, async (X, sig) => { const i = S.broll.items.find(v => v.id === id); delete i.none; await putRoll(X, i, await K.fetchClip(X, v, longOf(i), bar, sig), { q, film: K.film(v), mine: 1 }); }); rollSheet(id, bad); }; return b; };
   try {
-    const best = B.picks(q, era(), S.broll.items.find(v => v.id === id)?.not); if (best.length) { const d = el('div', 'film'), row = el('div', 'shots'); d.append(el('h3', '', 'These fit best'), el('p', '', period() ? `Public domain, and they fit ${period()}.` : 'All public domain.'), row); best.forEach(x => row.append(shot(x, x.t, x.url))); box.append(d); k++; n.textContent = 'Tap the picture you want. It starts from there.'; } if (!B.ROAD) return; const L = await B.search(q, { any, signal: me.signal }); if (me !== looking) return;
+    const best = B.picks(q, era(), S.broll.items.find(v => v.id === id)?.not); if (best.length) { const d = el('div', 'film'), row = el('div', 'shots'); d.append(el('h3', '', 'These fit best'), el('p', '', period() ? `Public domain, and they fit ${period()}.` : 'All public domain.'), row); best.forEach(x => row.append(shot(x, x.t, x.url))); box.append(d); k++; n.textContent = 'Tap the picture you want. It starts from there.'; }
+    const told = []; for (const s of K.ready()) { let L = []; try { L = await K.search(s, q, me.signal); } catch (e) { if (e?.name === 'AbortError') throw e; told.push(e.message); } if (me !== looking) return; if (!L.length) continue; k++; n.textContent = 'Tap the picture you want. It starts from there.';
+      const d = el('div', 'film'), row = el('div', 'shots tall'), a = el('a', '', `Videos from ${K.SITES[s].name}`); a.href = K.SITES[s].home; a.target = '_blank'; a.rel = 'noopener'; const h = el('h3'); h.append(a); d.append(h, el('p', '', era() && era() !== 'm' ? 'Most of these were filmed today, so look closely before you pick one.' : 'Free to use. The maker is under each picture.'), row); L.slice(0, 16).forEach(v => row.append(stockShot(v))); box.append(d); }
+    for (const t of told) box.append(el('p', '', t)); if (!B.ROAD) return; const L = await B.search(q, { any, signal: me.signal }); if (me !== looking) return;
     if (L.length) n.textContent = 'Tap the picture you want. It starts from there.'; if (L.length && era() && era() !== 'm') box.append(el('p', '', `I can't check the time period of the films below, so look closely before you pick one.`));
     for (const x of L) { if (k >= 8 || me !== looking || $('sheet').hidden) break; const f = await B.film(x, me.signal).catch(e => { if (e?.name === 'AbortError') throw e; }); if (!f?.shots.length) continue; k++;
       const d = el('div', 'film'), row = el('div', 'shots'); d.append(el('h3', '', f.title + (f.year ? ', ' + f.year : '')), el('p', '', B.rights(f) + '.'), row); const step = Math.max(1, Math.ceil(f.shots.length / 14));
@@ -355,7 +387,15 @@ let looking; async function filmSheet(id, q, any) {
   } catch (e) { if (e?.name !== 'AbortError') { console.warn(e); n.textContent = 'The Internet Archive did not answer. Check your connection and try again.'; } }
 }
 function addRoll(i0, i1) { const near = S.broll?.items.find(v => v.i0 <= i1 && v.i1 >= i0); if (near) return rollSheet(near.id); const id = fresh2(); edit(() => { S.broll ||= { whole: false, items: [] }; S.broll.items.push({ id, i0, i1, mine: 1, q: B.keywords(S.words.slice(i0, i1 + 1).map(w => w.w).join(' ')).slice(0, 3).join(' ') }); S.broll.items.sort((a, b) => a.i0 - b.i0); }); rollSheet(id); }
-const credits = () => [...new Map(S.broll.items.filter(v => has(v) && v.film).map(v => [v.film.id, v.film])).values()].map(f => `${f.title}${f.year ? ', ' + f.year : ''}. ${B.rights(f)}. ${B.page(f.id)}`);
+// his own free keys. They stay on this phone.
+function keySheet(note) {
+  const part = s => { const d = K.SITES[s], i = document.createElement('input'), lab = el('label', '', `${d.name} key`), m = el('p', '', note?.[s] || (K.keyOf(s) ? 'Your key is on this phone.' : '')); i.type = 'text'; i.id = 'key_' + s; lab.htmlFor = i.id; i.value = K.keyOf(s); i.autocapitalize = 'none'; i.autocomplete = 'off'; i.spellcheck = false; i.placeholder = 'Paste your key here';
+    const save = async t => { i.value = t = t.trim(); K.setKey(s, t); if (!t) { m.textContent = 'No key, so I skip this site.'; return; } m.textContent = `Asking ${d.name}`; const bad = await K.check(s); if (i.isConnected) m.textContent = bad || 'It works. I look here too now.'; }; i.onchange = () => save(i.value);
+    const how = el('ol'); d.steps.forEach(x => how.append(el('li', '', x))); const a = el('a', 'link', `Open ${d.name}`); a.href = d.get; a.target = '_blank'; a.rel = 'noopener';
+    return [lab, i, m, two(btn('Paste', async () => { try { save(window.Phone ? Phone.copied() : await navigator.clipboard.readText()); } catch { i.focus(); m.textContent = 'Hold your finger in the box, then tap Paste.'; } }), btn('Check it', () => save(i.value))), how, a]; };
+  sheet(head('Pexels and Pixabay'), el('p', '', 'Two sites with free clips. Each one asks you for your own key, which is free. The keys stay on this phone.'), ...part('pexels'), ...part('pixabay'), btn('Done', () => $('broll').click(), 'full go'));
+}
+const credits = () => [...new Map(S.broll.items.filter(v => has(v) && v.film).map(v => [v.film.id, v.film])).values()].map(f => `${f.title}${f.year ? ', ' + f.year : ''}. ${rights(f)}. ${pageOf(f)}`);
 // where he writes the time period
 function when(again) {
   const lab = el('label', '', 'Time period for the pictures'), i = document.createElement('input'); i.type = 'text'; i.id = 'rollWhen'; lab.htmlFor = 'rollWhen'; i.value = period(); i.placeholder = 'Bible times';
@@ -368,13 +408,62 @@ $('broll').onclick = () => {
   const sw = btn(clip.video ? 'Cover the whole video' : 'Clips stay until the next one', () => again(() => { S.broll = { ...S.broll, whole: !whole }; if (!whole) planRolls(); else if (clip.video) S.broll.items = S.broll.items.filter(has); }), 'switch'); sw.setAttribute('aria-pressed', whole); sw.append(el('b', '', whole ? 'On' : 'Off'));
   const many = fromPhone(async F => { const bad = await busyWith('Getting your clips ready', 'Just the parts that show.', async (X, sig) => { let T = S.broll.items.filter(v => !has(v)); if (!T.length) T = S.broll.items; let n = 0; for (const v of T) { const f = F[n % F.length], lap = Math.floor(n / F.length); if (lap && !S.broll.whole) break; say(`Getting your clips ready, ${n + 1} of ${S.broll.whole ? T.length : Math.min(T.length, F.length)}`); const len = longOf(v); let got; if (isPic(f)) got = await X.still(f); else { const d = (await X.openClip(f)).dur; got = await X.snip(f, d > len * (lap + 1) ? len * lap : 0, Math.min(len, d), bar, sig); } await putRoll(X, v, got, { name: f.name, mine: 1 }); n++; } }); $('broll').click(); if (bad) $('sheet').insertBefore(el('p', '', bad), $('sheet').children[1]); }, true);
   const box = el('div'); for (const v of I) { const b = el('button', 'gap takes', (has(v) ? '' : 'Open: ') + (v.film?.title || (has(v) && v.name) || v.q || 'your pick')); b.append(el('b', '', has(v) ? 'Change' : 'Pick a clip')); b.onclick = () => rollSheet(v.id); box.append(b); }
-  const C = credits(), copy = btn('Copy the list of films', async () => { try { await navigator.clipboard.writeText(C.join('\n')); copy.textContent = 'Copied'; } catch { const t = el('textarea', '', C.join('\n')); t.rows = 6; copy.replaceWith(t); t.select(); } }, 'full');
+  const C = credits(), copy = btn('Copy the list of clips', async () => { try { await navigator.clipboard.writeText(C.join('\n')); copy.textContent = 'Copied'; } catch { const t = el('textarea', '', C.join('\n')); t.rows = 6; copy.replaceWith(t); t.select(); } }, 'full');
   sheet(head('B roll'), el('p', '', I.length ? `${I.length - open.length} of ${I.length} spots have a clip.` : 'In your script, write what to show, like [B roll: storm at sea], right before the line it goes with. Or tap a line and add a clip there.'), sw, ...when(again), note,
     ...(asks && !I.some(v => !v.mine) ? [btn(`Place the ${asks === 1 ? 'one' : asks} my script asks for`, () => again(planRolls), 'full'), el('p')] : []),
     ...(open.length ? [btn('Find clips for the open spots', async () => { const bad = await busyWith('Finding B roll', '', fillRolls); $('broll').click(); const left = S.broll.items.filter(v => !has(v)).length; if (bad || left) $('sheet').insertBefore(el('p', '', bad || `${left} ${left === 1 ? 'spot has' : 'spots have'} no clip that fits the words${period() ? ' and the time period' : ''}, so your face stays there.`), $('sheet').children[2]); }, 'full go'), el('p')] : []),
     ...(I.length ? [btn(open.length ? 'Fill them with clips from my phone' : 'Swap them for clips from my phone', () => many.click(), 'full'), many, el('p')] : []), box,
-    ...(C.length ? [el('p'), el('p', '', 'The film list says where each clip is from. The rights are what the Internet Archive page states, so look at the page before a paid ad.'), copy, el('p')] : []), ...(B.ROAD ? [] : [el('p', '', 'The phone app and the web page can also look through the whole Internet Archive. This window has its own scenes and your clips.')]), btn('Done', shut, 'go'));
+    ...(C.length ? [el('p'), el('p', '', 'The list says where each clip is from and who made it. For old films the rights are what the Internet Archive page states, so look at the page before a paid ad.'), copy, el('p')] : []), ...(K.OPEN ? [btn(K.ready().length ? 'Your Pexels and Pixabay keys' : 'Also look in Pexels and Pixabay', () => keySheet(), 'full'), el('p')] : []), ...(B.ROAD ? [] : [el('p', '', 'The phone app and the web page can also look through the whole Internet Archive. This window has its own scenes and your clips.')]), btn('Done', shut, 'go'));
 };
+
+// ---------- one more talking clip ----------
+const clipFile = () => { const i = document.createElement('input'); i.type = 'file'; i.accept = clip.video ? 'video/*' : 'video/*,audio/*'; i.hidden = true; i.id = 'clipFile'; i.onchange = () => { const f = i.files[0]; if (f) addClip(f); }; return i; };
+const lineBefore = spot => { let i = spot - 1; while (i >= 0 && (S.words[i].cut || S.words[i].hum)) i--; if (i < 0) return ''; let a = i; while (a > 0 && i - a < 11 && !/[.?!]["'”’)]*$/.test(S.words[a - 1].w) && addAt(S.words[a - 1].a) === addAt(S.words[i].a)) a--; return S.words.slice(a, i + 1).filter(w => !w.cut && !w.hum).map(w => w.w).join(' '); };
+const startOf = id => { const a = S.adds?.find(a => a.id === id), p = a && P.find(p => addAt(p.s) === a); return p ? p.o : 0; };
+$('addBtn').onclick = () => {
+  stopPlay(); const pick = clipFile(), box = el('div'), miss = S.match?.missing || [];
+  for (const a of S.adds || []) { const b = el('button', 'gap takes', a.name); b.append(el('b', '', 'Move or take out')); b.onclick = () => clipSheet(a.id); box.append(b); }
+  sheet(head('Add a clip'), el('p', '', S.script ? 'Film the line you missed and pick that clip. I listen to it, cut it like the rest, and put it where your script has it.' : 'Pick another clip of you talking. I listen to it and cut it like the rest, then you pick where it goes.'),
+    btn(clip.video ? 'Pick a video' : 'Pick a recording', () => pick.click(), 'full go'), pick, el('p'), box, ...(miss.length ? [el('label', '', miss.length === 1 ? 'The line I have not heard yet' : 'Lines I have not heard yet'), ...miss.map(x => el('p', 'miss', x))] : []), btn('Done', shut, 'full'));
+};
+// The clip is heard, cut and looked at on its own first. The edit changes only once all of that worked, so nothing can be lost.
+async function addClip(f) {
+  let got = null, put = null; const bad = await busyWith('Opening your clip', 'Your edit stays as it is until this one is ready.', async (X, sig) => {
+    const c = await X.openClip(f); if (clip.video && !c.video) throw new Error('That file has no picture in it. Pick a video of you talking.'); if (!c.audio) throw new Error('I found no sound in that clip, so I can\u2019t place it. For a clip with no talking, use B roll.'); if (!clip.video) c.video = null;
+    const u = URL.createObjectURL(f); if (c.video) show1(u); say('Reading the sound'); const pcm = await X.hearSound(c, p => { sig.throwIfAborted(); bar(p); });
+    say('Getting ready to listen'); bar(0); const words = await X.listen(c, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening to your clip'); bar(p); }, undefined, undefined, names(), S.script ? parseScript(S.script).lines : []); if (!words.some(w => !w.hum)) throw new Error('I heard no words in that clip. For a clip with no talking, use B roll.');
+    const T = { words, look: { flip: null }, middle: 0 }, lines = S.script ? parseScript(S.script).lines : [], plan = J.planClip(S, T, lines, known); if (c.video) { await look(X, sig, c, T); pickByEyes(T, use); guests(T, use); } show1(); sig.throwIfAborted();
+    const id = fresh2(), key = `roll ${file.size} ${id}`; let kept = 1; say('Keeping it with your edit'); await X.store('readwrite', s => s.put(f, key)).catch(async () => { const all = await f.arrayBuffer(); await X.store('readwrite', s => s.put({ all, name: f.name, type: f.type }, key)); }).catch(e => { kept = 0; console.warn('no room to keep the clip', e?.message); });
+    parts.set(id, { file: f, url: u, clip: c }); got = { id, key, kept, c, T, plan, name: (f.name || 'My clip').replace(/\.[^.]+$/, '') }; if (plan.runs) put = await settle(X, sig, got, plan.runs);
+  });
+  if (!got || (bad && !put)) { $('addBtn').click(); if (bad) $('sheet').insertBefore(el('p', '', bad), $('sheet').children[1]); return; }
+  put ? added(got, bad) : spotSheet(got);
+}
+// Into the edit it goes, and the script's B roll notes for these lines come along
+async function settle(X, sig, got, runs) {
+  const { T, c, plan } = got, add = { id: got.id, key: got.key, name: got.name, at: J.nextAt(S, clip.dur), dur: c.dur, light: T.light || null, flip: T.look.flip }, before = new Set((S.broll?.items || []).map(v => v.id)), said = plan.lines ? parseScript(S.script).lines.filter((_, k) => plan.lines.includes(k)).map(l => l.join(' ')) : [];
+  J.putIn(S, T, add, runs, said); if (T.middle > S.middle) S.middle = T.middle; const mineToo = v => addAt(S.words[v.i0].a) === add, free = v => !S.broll.items.some(o => o.i0 <= v.i1 && v.i0 <= o.i1);
+  const ask = B.placeCues(S, B.cues(S.script)).filter(mineToo); if (ask.length || S.broll?.whole) { S.broll ||= { whole: false, items: [] }; for (const v of [...ask, ...(S.broll.whole ? B.placeAll(S, [...S.broll.items, ...ask]).filter(mineToo) : [])]) if (free(v)) S.broll.items.push({ ...v, id: fresh2() }); S.broll.items.sort((a, b) => a.i0 - b.i0); await fillRolls(X, sig, new Set(S.broll.items.filter(v => !before.has(v.id)).map(v => v.id))); }
+  return add;
+}
+function added(got, note) {
+  const at = startOf(got.id); go(at + .05); const r = got.plan?.runs?.length, i = S.words.findIndex(w => addAt(w.a)?.id === got.id), b = lineBefore(i);
+  sheet(head('Your clip is in'), el('p', '', (got.plan?.runs && !got.moved ? `It has ${got.plan.lines.length === 1 ? 'the line' : `${got.plan.lines.length} lines`} your video was missing. ` : '') + (r > 1 && !got.moved ? 'I put each part where your script has it.' : b ? `It comes right after \u201c${b}\u201d` : 'It opens your video.')), ...(note ? [el('p', '', note)] : []), ...(got.kept ? [] : [el('p', '', 'Your phone has no room to keep this clip with the edit. Save your video before you close the app.')]),
+    btn('Watch it', () => { shut(); go(Math.max(0, startOf(got.id) - 1.5)); $('play').click(); }, 'full'), el('p'), two(btn('Move it', () => spotSheet(got, got.id)), btn('Done', shut, 'go')));
+}
+// Only he can tell where it goes: every line he keeps is a place to tap
+function spotSheet(got, id) {
+  stopPlay(); const box = el('div'), T = got.T, own = id && S.adds.find(a => a.id === id), said = (T ? T.words : S.words.filter(w => addAt(w.a) === own)).filter(w => !w.cut && !w.hum).map(w => w.w).join(' '), why = got.plan?.why;
+  const pick = async spot => { got.moved = 1; if (id) { edit(() => J.move(S, id, spot)); return added(got); } const bad = await busyWith('Putting it in', '', (X, sig) => settle(X, sig, got, [{ from: 0, to: T.words.length, spot }])); if (parts.has(got.id) && S.adds?.some(a => a.id === got.id)) added(got, bad); };
+  const place = (text, spot) => { const b = el('button', 'gap takes', text); b.append(el('b', '', 'Put it here')); b.onclick = () => pick(spot); box.append(b); }; place('At the very start', 0);
+  for (const l of lines(S.words)) { const ws = S.words.slice(l.i, l.i + l.n); if (ws.every(w => w.cut) || (own && addAt(ws[0].a) === own)) continue; place(`After \u201c${ws.filter(w => !w.cut).map(wordOf).join(' ')}\u201d`, l.i + l.n); }
+  sheet(head('Where does it go?'), ...(!id && why === 'have' ? [el('p', '', 'Your video already has these lines. Pick a spot, then cut the ones you do not want.')] : !id && why === 'strange' ? [el('p', '', 'These words are not in your script, so tell me where they go.')] : []), el('p', '', `You say \u201c${said.length > 160 ? said.slice(0, 160) + '\u2026' : said}\u201d`), box, btn(id ? 'Leave it where it is' : 'Never mind, leave it out', () => { if (!id) forget(got); shut(); }));
+}
+const forget = got => { const x = parts.get(got.id); if (x) URL.revokeObjectURL(x.url); parts.delete(got.id); E().then(X => X.store('readwrite', s => s.delete(got.key))).catch(() => {}); };
+function clipSheet(id) {
+  stopPlay(); const a = S.adds.find(a => a.id === id); if (!a) return shut(); go(startOf(id) + .05); const got = { id, kept: 1 };
+  sheet(head(a.name), el('p', '', '\u201c' + S.words.filter(w => addAt(w.a) === a && !w.cut && !w.hum).map(w => w.w).join(' ') + '\u201d'), btn('Watch it', () => { shut(); go(Math.max(0, startOf(id) - 1.5)); $('play').click(); }, 'full'), el('p'), two(btn('Move it', () => spotSheet(got, id)), btn('Take it out', () => { edit(() => J.takeOut(S, id)); shut(); })), btn('Done', shut, 'go'));
+}
 
 // ---------- sheets ----------
 function sheet(...kids) { $('sheet').replaceChildren(...kids); $('sheet').hidden = $('shade').hidden = false; $('sheet').scrollTop = 0; }
@@ -389,34 +478,35 @@ function scriptSheet(inEdit) {
   const paste = btn('Paste', async () => { try { t.value = window.Phone ? Phone.copied() : await navigator.clipboard.readText(); tell(); } catch { t.focus(); m.textContent = 'Hold your finger in the box, then tap Paste.'; } }), clear = btn('Clear', () => { t.value = ''; ti.value = typed = ''; tell(); });
   sheet(head('Your script'), t, m, two(paste, clear), lab, ti, tn, btn(inEdit ? 'Match my video to it' : 'Done', () => {
     LS.set('script', t.value); learn(t.value); const ttl = ti.value.trim(); LS.set('title', ttl); const p = parseScript(t.value); shut(); scriptLabel(); if (!inEdit) return;
-    if (p.lines.length) edit(() => { S.script = t.value; S.title = ttl; spell(S.words, names(), known); applyScript(S, p.lines, known); pickByEyes(S, use); guests(S, use); if (S.broll && periodOf(t.value)) delete S.broll.period; if (B.cues(t.value).length) planRolls(); }); else if (S.match) edit(() => { S.title = ttl; delete S.match; delete S.script; for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } applyTakes(S, findTakes(S.words, known)); pickByEyes(S, use); guests(S, use); });
+    if (p.lines.length && !S.deaf) edit(() => { S.script = t.value; S.title = ttl; spell(S.words, names(), known); applyScript(S, p.lines, known); pickByEyes(S, use); guests(S, use); if (S.broll && periodOf(t.value)) delete S.broll.period; if (B.cues(t.value).length) planRolls(); }); else if (S.match) edit(() => { S.title = ttl; delete S.match; delete S.script; for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } findRepeats(S); pickByEyes(S, use); guests(S, use); });
   }, 'go'));
 }
 $('script').onclick = () => scriptSheet(true);
 function takeSheet(k) {
-  stopPlay(); const t = S.takes[k], v = document.createElement('video'); v.src = url; v.playsInline = true; v.preload = 'auto'; v.id = 'takeVid'; let end = 0;
-  v.currentTime = S.words[t.opts[t.pick][0]].a; v.ontimeupdate = () => { if (end && v.currentTime >= end) { v.pause(); end = 0; } };
+  stopPlay(); const t = S.takes[k], v = document.createElement('video'); v.playsInline = true; v.preload = 'auto'; v.id = 'takeVid'; let end = 0; const seek = t => { const s = srcOf(t); if (v.dataset.u !== s.url) v.dataset.u = v.src = s.url; v.currentTime = Math.max(0, t - s.at); };
+  seek(S.words[t.opts[t.pick][0]].a); v.ontimeupdate = () => { if (end && v.currentTime >= end) { v.pause(); end = 0; } };
   const box = el('div', 'takelist');
   t.opts.forEach((o, j) => {
     const d = el('div', 'take' + (j === t.pick ? ' on' : '')), text = o.map(i => S.words[i].w).join(' ');
     d.append(el('h3', '', `Take ${j + 1}${j === t.pick ? ', in your video' : ''}`), ...(t.eyes?.[j] != null ? [el('p', 'eye', t.eyes[j] > .6 ? 'Looking at the camera' : t.eyes[j] > .3 ? 'Looks away for a moment' : 'Looking away')] : []), el('p', '', text.length > 150 ? text.slice(0, 150) + '…' : text));
-    d.append(two(btn('Watch', () => { const a = S.words[o[0]], z = S.words[o[o.length - 1]]; end = z.b + .15; v.currentTime = Math.max(0, a.a - .1); v.play().catch(() => {}); }), j === t.pick ? btn('Using this', shut, 'plain') : btn('Use this one', () => { edit(() => use(S, k, j)); takeSheet(k); }, 'go'))); box.append(d);
+    d.append(two(btn('Watch', () => { const a = S.words[o[0]], z = S.words[o[o.length - 1]]; end = z.b + .15 - srcOf(z.a).at; seek(Math.max(srcOf(a.a).at, a.a - .1)); v.play().catch(() => {}); }), j === t.pick ? btn('Using this', shut, 'plain') : btn('Use this one', () => { edit(() => use(S, k, j)); takeSheet(k); }, 'go'))); box.append(d);
   });
   sheet(head('Pick a take'), v, box, btn('Done', shut, 'full'));
 }
 function lineSheet(l, sel = -1) {
   stopPlay(); const box = el('div', 'words'), ws = S.words.slice(l.i, l.i + l.n);
-  ws.forEach((w, j) => { const b = btn(wordOf(w), () => lineSheet(l, sel === j ? -1 : j), (w.cut ? 'cut ' : '') + (sel === j ? 'sel' : '')); b.setAttribute('aria-pressed', sel === j); box.append(b); });
+  ws.forEach((w, j) => { const b = btn(w.mute ? `(${wordOf(w)})` : wordOf(w), () => lineSheet(l, sel === j ? -1 : j), (w.cut ? 'cut ' : w.mute ? 'mute ' : '') + (sel === j ? 'sel' : '')); b.setAttribute('aria-pressed', sel === j); box.append(b); });
   const again = f => { edit(f); lineSheet(l, sel); };
   const hear = () => { const f = ws.find(w => !w.cut), p = f && P.find(p => f.a < p.e && f.a >= p.s - .01); if (p) { go(p.o + Math.max(0, f.a - p.s)); $('play').click(); setTimeout(stopPlay, (ws[ws.length - 1].b - f.a) * 1000 + 250); } };
   if (sel >= 0) {
     const w = ws[sel], i = document.createElement('input'); i.type = 'text'; i.id = 'word'; i.value = w.w; i.autocapitalize = 'none'; i.setAttribute('aria-label', 'Caption word');
-    const ok = () => { const t = i.value.trim(); if (t && t !== w.w) edit(() => { w.w = t; }); lineSheet(l); }; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
-    sheet(head('Fix this word'), box, i, two(btn(w.cut ? 'Bring word back' : 'Cut this word', () => { edit(() => { w.cut ? delete w.cut : w.cut = 1; }); lineSheet(l); }), btn('Save word', ok, 'go')));
+    // Changing or hiding the written word never touches the sound. Only the cut button does.
+    const hide = () => { edit(() => { w.mute = 1; }); lineSheet(l, sel); }, ok = () => { const t = i.value.trim(); if (!t) { if (!w.mute) return hide(); } else if (t !== w.w || w.mute) edit(() => { w.w = t; delete w.mute; }); lineSheet(l); }; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+    sheet(head('Fix this word'), box, i, btn('Save the caption', ok, 'full go'), el('p'), btn(w.mute ? 'Show it in the captions again' : 'Take it out of the captions only', () => w.mute ? (edit(() => { delete w.mute; }), lineSheet(l, sel)) : hide(), 'full'), el('p', '', w.mute ? 'You still hear this word. It is just not written on the screen.' : 'Your voice stays the same.'), btn(w.cut ? 'Bring my voice back here' : 'Cut my voice here', () => { edit(() => { w.cut ? delete w.cut : w.cut = 1; }); lineSheet(l); }, 'full'), el('p', '', w.cut ? 'This part is cut out of your video.' : 'This takes the word out of your video, sound and picture.'), btn('Back to the line', () => lineSheet(l), 'full'));
     return;
   }
-  const a = ws[0], z = ws[ws.length - 1], lo = l.i ? S.words[l.i - 1].b : 0, hi = l.i + l.n < S.words.length ? S.words[l.i + l.n].a : clip.dur, st = .1;
-  sheet(head('Tap a word to fix or cut it'), box,
+  const a = ws[0], z = ws[ws.length - 1], M = J.mates(S), own = addAt(a.a), p0 = M.prev[l.i], n0 = M.next[l.i + l.n - 1], lo = p0 >= 0 ? S.words[p0].b : own?.at || 0, hi = n0 >= 0 ? S.words[n0].a : own ? own.at + own.dur : clip.dur, st = .1;
+  sheet(head('Tap a word to fix it'), box, ...(ws.some(w => w.mute) ? [el('p', '', 'Words in brackets are heard but not written on the screen.')] : []),
     two(btn('Start sooner', () => again(() => { a.a = Math.max(lo, a.a - st); })), btn('Start later', () => again(() => { a.a = Math.min(a.b - .06, a.a + st); }))),
     two(btn('End sooner', () => again(() => { z.b = Math.max(z.a + .06, z.b - st); })), btn('End later', () => again(() => { z.b = Math.min(hi, z.b + st); }))),
     btn('B roll on this line', () => addRoll(l.i, l.i + l.n - 1), 'full'), el('p'), two(btn('Hear it', hear), btn('Done', shut, 'go')));
@@ -434,7 +524,7 @@ $('caps').onclick = () => {
     two(btn('Move higher', () => again(() => { S.middle = Math.max(.12, S.middle - .03); })), btn('Move lower', () => again(() => { S.middle = Math.min(.84, S.middle + .03); }))),
     lab, i, el('p', '', 'Put a comma between names. Your fonts and names stay on this phone for next time.'), btn('Done', shut, 'go'));
 };
-const turn = () => { S.look.flip = !S.look.flip; LS.set('flip', S.look.flip ? '1' : '0'); }; $('flipBtn').onclick = () => edit(turn);
+const turn = () => { const a = addAt(P[k]?.s || 0); if (a) { a.flip = !flipAt(a); return; } S.look.flip = !S.look.flip; LS.set('flip', S.look.flip ? '1' : '0'); }; // turns the clip that is showing $('flipBtn').onclick = () => edit(turn);
 let musicKind = null; // the genre he is looking at
 $('music').onclick = async () => {
   stopPlay(); S.music ||= { on: false, vol: 6 }; const box = $('sheet'), again = f => { const y = box.scrollTop; edit(f); $('music').click(); box.scrollTop = y; }, m = S.music, now = songNow(), best = pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title);
@@ -457,8 +547,8 @@ $('lookBtn').onclick = () => {
   const lab = el('label', '', 'Opening title'), i = document.createElement('input'); i.type = 'text'; i.id = 'titleText'; lab.htmlFor = 'titleText'; i.value = S.title || ''; i.placeholder = 'Leave empty for no title'; i.onchange = () => { if (i.value.trim() !== (S.title || '')) { edit(() => { S.title = i.value.trim(); }); go(0); } };
   const three = el('div', 'three four'); for (const [v, t] of [['warm', 'Warm'], ['standard', 'Standard'], ['moody', 'Moody'], ['off', 'Off']]) { const b = btn(t, () => again(() => { l.style = v; remember({ style: v }); })); b.setAttribute('aria-pressed', l.style === v); three.append(b); }
   const cam = el('p', '', l.cam === 'auto' ? `This looks like ${d.log ? 'flat log footage' : 'normal footage'}. Wrong? Tap the right one.` : `Treating this as ${l.cam === 'log' ? 'flat log footage' : 'normal footage'}.`), pickCam = v => () => again(() => { l.cam = v; });
-  const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.accept = '*/*'; f.onchange = async () => { try { const t = await f.files[0].text(); parseCube(t); await (await E()).store('readwrite', s => s.put(t, 'lut')); lutNow = undefined; S.light = null; shut(); $('workNote').textContent = 'Reading the light again'; show('work'); await look(await E()); show('edit'); edit(() => { S.look.cam = 'log'; }); } catch (e) { show('edit'); $('lookBtn').click(); $('sheet').prepend(el('p', '', /cube/.test(e.message) ? e.message : 'That file did not open. Pick the .cube file.')); } };
-  sheet(head('Title, color and sound'), lab, i, el('label', '', 'Color'), three, ...(!clip.video ? [] : [sw('Flip the picture', l.flip, turn)]), el('p', '', !clip.video ? 'Color does not change your B roll.' : l.sawHat === 2 ? 'The lettering in this clip was backwards, so I turned the picture around.' : l.sawHat === 1 ? 'The lettering in this clip reads the right way.' : "I couldn't read any lettering in this clip, so check it yourself."), sw('Clean up my voice', S.voice, () => { S.voice = !S.voice; }),
+  const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.accept = '*/*'; f.onchange = async () => { try { const t = await f.files[0].text(); parseCube(t); await (await E()).store('readwrite', s => s.put(t, 'lut')); lutNow = undefined; S.light = null; shut(); $('workNote').textContent = 'Reading the light again'; show('work'); const X = await E(); await look(X); for (const a of S.adds || []) { const T = { ...J.only(S, a), look: { flip: false } }; await look(X, undefined, parts.get(a.id).clip, T); a.light = T.light; } show('edit'); edit(() => { S.look.cam = 'log'; }); } catch (e) { show('edit'); $('lookBtn').click(); $('sheet').prepend(el('p', '', /cube/.test(e.message) ? e.message : 'That file did not open. Pick the .cube file.')); } };
+  sheet(head('Title, color and sound'), lab, i, el('label', '', 'Color'), three, ...(!clip.video ? [] : [sw(S.adds?.length ? 'Flip the clip that is showing' : 'Flip the picture', flipAt(addAt(P[k]?.s || 0)), turn)]), el('p', '', !clip.video ? 'Color does not change your B roll.' : l.sawHat === 2 ? 'The lettering in this clip was backwards, so I turned the picture around.' : l.sawHat === 1 ? 'The lettering in this clip reads the right way.' : "I couldn't read any lettering in this clip, so check it yourself."), sw('Clean up my voice', S.voice, () => { S.voice = !S.voice; }),
     el('p', '', 'You hear the cleaned voice in the saved video.'), ...(clip.video ? [cam, two(btn('Flat log', pickCam('log')), btn('Normal', pickCam('normal')))] : []), ...(d.log || l.cam === 'log' ? [btn(lutNow ? "Using your camera's LUT. Change it" : "Add my camera's LUT file", () => f.click(), 'full'), f, el('p')] : []), btn('Done', shut, 'go'));
 };
 function verseSheet(id, note) {
@@ -492,10 +582,10 @@ $('save').onclick = async () => {
   pic.width = W / 2; pic.height = H / 2; pc.fillRect(0, 0, pic.width, pic.height); show1(pic.captureStream(10)); bar(0); say('Making your video', "Keep this screen open until it's done."); show('work');
   for (const v of [...V, ...BV]) { v.removeAttribute('src'); delete v.dataset.id; v.load(); } // free the phone's video reader
   try {
-    const X = await E(); finished = await X.save(clip, P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, grade: S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: level(S.music.vol || 6) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
+    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: level(S.music.vol || 6) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
     ready4();
   } catch (e) { if (e?.name === 'AbortError') show('edit'); else trouble(e); }
-  for (const v of V) { v.src = url; v.load(); } ready = -1; show1(); busy = saving = false; awake(false);
+  for (const v of V) { v.dataset.u = v.src = url; v.load(); } ready = -1; show1(); busy = saving = false; awake(false);
 };
 function ready4() { $('credit').hidden = !(S && clip && SONGS.find(s => s.id === songNow())?.sung); $('credit').textContent = 'Copy the music credit'; if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = URL.createObjectURL(finished); $('doneVid').src = resultUrl; $('doneNote').textContent = 'Watch it here first if you like.'; $('more').hidden = !(S && clip); show('done'); }
 addEventListener('beforeunload', e => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
@@ -530,15 +620,15 @@ $('more').onclick = () => { $('doneVid').pause(); show('edit'); go(0); };
 $('fresh').onclick = () => { $('doneVid').pause(); S = clip = null; LS.del('last'); LS.del('script'); home(); };
 $('oopsBack').onclick = () => S && clip ? show('edit') : home();
 if (IOS) {
-  const own = matchMedia('(display-mode: standalone)').matches || navigator.standalone, inApp = !own && !/Safari\//.test(navigator.userAgent), old = !('AudioDecoder' in window && 'VideoEncoder' in window);
+  const own = matchMedia('(display-mode: standalone)').matches || navigator.standalone, inApp = !own && !/Safari\//.test(navigator.userAgent), old = !('VideoDecoder' in window && 'VideoEncoder' in window && 'DecompressionStream' in window);
   $('address').remove(); $('copy').remove(); $('chrome').hidden = !(inApp || old || !own);
-  $('chromeText').textContent = old ? 'This iPhone needs iOS 26 or newer. Open Settings, General, Software Update.' : inApp ? 'Open this page in Safari. Tap the menu here, then Open in Safari.' : 'Want it like an app? Tap Share, then Add to Home Screen.';
+  $('chromeText').textContent = old ? 'This iPhone needs iOS 18 or newer. Open Settings, General, Software Update.' : inApp ? 'Open this page in Safari. Tap the menu here, then Open in Safari.' : 'Want it like an app? Tap Share, then Add to Home Screen.';
   if (inApp || old) $('chrome').classList.add('loud'); if (old) { $('file').disabled = true; $('file').parentElement.style.opacity = .4; }
-  $('homeNote').textContent = 'Your video stays on this phone. The first time also downloads the speech part, so use Wi Fi.';
+  $('homeNote').textContent = 'Your video stays on this phone. The first time also downloads the speech part, so use Wi Fi.' + (LENT ? ' On this iPhone, clips of 2 minutes or less work best.' : '');
 }
 else if (!inClaude && !window.Phone) $('address').textContent = location.origin + location.pathname;
 if (window.Phone) {
-  $('chrome').hidden = true; $('homeNote').textContent = 'Your videos stay on this phone. Works with no internet, except to look for more old films.';
+  $('chrome').hidden = true; $('homeNote').textContent = 'Your videos stay on this phone. Works with no internet, except to look for more clips.';
   // the phone's own Back button: closes what is open, never drops a save
   window.phoneBack = () => { if (!$('sheet').hidden) { shut(); return true; } if (!$('work').hidden) return true; if (!$('edit').hidden) { $('back').click(); return true; } if (!$('done').hidden) { $('oopsBack').click(); $('doneVid').pause(); return true; } if (!$('oops').hidden) { $('oopsBack').click(); return true; } return false; };
   window.phoneAway = () => { if (!busy) { stopPlay(); quiet(); $('doneVid').pause(); } };

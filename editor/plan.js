@@ -1,4 +1,5 @@
 // Decides what stays, what is cut and what each caption page says. No screen code in here, so it can be tested alone.
+import { addOf, mates } from './join.js';
 export const R = 16000, HOP = 160; // loudness is measured every hundredth of a second
 export const GAP = 0.3, PAD_IN = 0.06, PAD_OUT = 0.1, FPS = 30;
 
@@ -88,7 +89,7 @@ export function lines(words, brk = () => false) {
   const out = []; let cur = null;
   words.forEach((w, i) => {
     const p = words[i - 1];
-    if (!cur || brk(i) || w.a - p.b > GAP || /[.?!]$/.test(p.w) || (cur.n >= 8 && /,$/.test(p.w)) || cur.n >= 14) { cur = { i, n: 0 }; out.push(cur); }
+    if (!cur || brk(i) || w.a - p.b > GAP || w.a < p.a || /[.?!]$/.test(p.w) || (cur.n >= 8 && /,$/.test(p.w)) || cur.n >= 14) { cur = { i, n: 0 }; out.push(cur); }
     cur.n++;
   });
   return out;
@@ -97,27 +98,27 @@ export function lines(words, brk = () => false) {
 // The kept pieces of the source, in order, each a whole number of frames long.
 // s = { words, keep:{gapIndex:1}, trim:[from,to] }
 export function pieces(s, dur) {
-  const [t0, t1] = s.trim, W = s.words, out = [];
+  const [t0, t1] = s.trim, W = s.words, out = [], M = mates(s);
   if (!W.length) out.push({ s: t0, e: t1, i0: 0, i1: 0 });
   let cur = null, last = -1;
   W.forEach((w, i) => {
-    if (w.cut || w.b <= t0 || w.a >= t1) return;
-    const joined = cur && last === i - 1 && (s.keep[i] || w.a - W[i - 1].b <= GAP);
+    const add = addOf(s, w.a), p = M.prev[i]; if (w.cut || (!add && (w.b <= t0 || w.a >= t1))) return;
+    const joined = cur && last === i - 1 && p === i - 1 && (s.keep[i] || w.a - W[p].b <= GAP);
     if (joined) { cur.e = w.b; cur.i1 = i + 1; }
     else {
-      const from = i ? W[i - 1].b : 0;
-      let a = s.keep[i] && (!i || W[i - 1].cut || last !== i - 1) ? from : Math.max(from, w.a - PAD_IN);
-      cur = { s: a, e: w.b, i0: i, i1: i + 1 }; out.push(cur);
+      const from = p >= 0 ? W[p].b : add?.at || 0;
+      let a = s.keep[i] && (p < 0 || W[p].cut || last !== p) ? from : Math.max(from, w.a - PAD_IN);
+      cur = { s: a, e: w.b, i0: i, i1: i + 1, lo: add ? add.at : t0, hi: add ? add.at + add.dur : t1, end: add ? add.at + add.dur : dur }; out.push(cur);
     }
     last = i;
   });
-  if (W.length) out.forEach((p, k) => {
-    const n = p.i1, lim = n < W.length ? W[n].a : dur;
-    p.e = s.keep[n] && (n === W.length || W[n].cut) ? lim : Math.min(Math.max(p.e, lim - .01), p.e + PAD_OUT);
+  if (W.length) out.forEach(p => {
+    const n = p.i1, x = M.next[n - 1], lim = x >= 0 ? W[x].a : p.end;
+    p.e = s.keep[n] && (x === n ? W[n].cut : x < 0 && n === W.length) ? lim : Math.min(Math.max(p.e, lim - .01), p.e + PAD_OUT);
   });
   let f = 0;
-  return out.map(p => {
-    p.s = Math.max(p.s, t0); p.e = Math.min(p.e, t1);
+  return out.map(({ lo = t0, hi = t1, end, ...p }) => {
+    p.s = Math.max(p.s, lo); p.e = Math.min(p.e, hi);
     p.n = Math.max(0, Math.round((p.e - p.s) * FPS)); p.f = f; p.o = f / FPS; f += p.n; return p;
   }).filter(p => p.n > 0);
 }
@@ -128,7 +129,7 @@ const clean = w => w.replace(/[.,;:"“”]+$/g, '').replace(/^["“'‘]+(?=\w)
 const WEAK = new Set('the a an and of to in for with my your his her our their is are was that but or on at by he she we they i you if when'.split(' '));
 export function pages(s, P, measure, max) {
   const out = [], W = s.words, all = [], up = s.type?.upper !== false;
-  for (const p of P) for (let i = p.i0; i < p.i1; i++) { const w = W[i], c = w.hum || /^[b-hj-np-z][.,?!]*$/.test(w.w) ? '' : clean(w.w), t = up ? c.toUpperCase() : c; if (t && !w.cut) all.push({ t, o: Math.max(p.o, p.o + w.a - p.s), i, raw: w.w }); }
+  for (const p of P) for (let i = p.i0; i < p.i1; i++) { const w = W[i], c = w.hum || w.mute || /^[b-hj-np-z][.,?!]*$/.test(w.w) ? '' : clean(w.w), t = up ? c.toUpperCase() : c; if (t && !w.cut) all.push({ t, o: Math.max(p.o, p.o + w.a - p.s), i, raw: w.w }); }
   const wide = ws => measure(ws.map(x => x.t).join(' ')), rowsOf = ws => { // one row, or two of about the same width
     if (ws.length < 5 && wide(ws) <= max) return [ws]; let best = null, bv = 1e9; for (let k = 1; k < ws.length; k++) { const a = wide(ws.slice(0, k)), b = wide(ws.slice(k)), v = Math.abs(a - b) + (Math.max(a, b) > max ? 1e6 : 0) + (WEAK.has(ws[k - 1].t.toLowerCase()) ? max * .12 : 0); if (v < bv) { bv = v; best = k; } }
     return ws.length < 2 ? [ws] : bv >= 1e6 ? [ws, [], []] : [ws.slice(0, best), ws.slice(best)]; };

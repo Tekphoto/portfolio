@@ -31,7 +31,7 @@ export function placeCues(S, list) {
 }
 // from this word to the end of its sentence, seven seconds at most. "own": never on into the next line, which may be about something else.
 function stretch(S, at, s, own) {
-  const t = S.words[at[s]].a, W = k => S.words[at[k]]; let k = s, run = 0, rest = -1; for (; k < at.length - 1; k++) { const w = W(k); run += Math.min(w.b - w.a + .25, W(k + 1).a - w.a); if (run > (own ? .9 : 2.4) && /[.?!]["'”’)]*$/.test(w.w)) break; if (run > 2.2 && /[,;:]["'”’)]*$/.test(w.w)) rest = k; if (run > 7) { if (own && rest >= 0) k = rest; break; } } return at[k];
+  const t = S.words[at[s]].a, W = k => S.words[at[k]]; let k = s, run = 0, rest = -1; for (; k < at.length - 1; k++) { const w = W(k); const d = W(k + 1).a - w.a; run += d < 0 ? w.b - w.a + .25 : Math.min(w.b - w.a + .25, d); if (run > (own ? .9 : 2.4) && /[.?!]["'”’)]*$/.test(w.w)) break; if (run > 2.2 && /[,;:]["'”’)]*$/.test(w.w)) rest = k; if (run > 7) { if (own && rest >= 0) k = rest; break; } } return at[k];
 }
 // No script, or no face: a clip for every sentence or two, looked for by its own words
 export function placeAll(S, taken = []) {
@@ -229,7 +229,7 @@ export function eraOf(text) {
 const FITS = { b: 'bt', o: 'ot', m: 'mnt' }, inTime = (s, era) => !era || FITS[era].includes(s.era);
 export const sceneFits = (f, era) => { const s = SCENES.find(s => s.id === f.id && s.t === f.t); return !s ? !era || era === 'm' : inTime(s, era); };
 const root = w => { let r = w.replace(/(men|man)$/, '').replace(/ies$|ied$/, 'y').replace(/(ing|ers|er|ed|es|e|s)$/, (m, _, i, all) => i < 3 || (m === 's' && all[i - 1] === 's') ? m : ''); if (r.length > 3 && r.at(-1) === r.at(-2)) r = r.slice(0, -1); return r; };
-const same = (a, b) => a === b || root(a) === root(b);
+const same = (a, b) => a === b || root(a) === root(b); export const alike = same, dim = w => DIM.has(w);
 // What a line is plainly about. A note that asks for something else, like waves over a line about a snake, is not followed.
 const TOPICS = ['sea ocean wave ship boat sail sailor shipwreck shipwrecked storm shore beach coast island swim drown flood ark rain water river lake fish fishermen net galilee captain voyage anchor surf jonah noah sank', 'fire campfire bonfire flame burn torch ember furnace hearth heat wood stick firewood lamp candle hell smoke lava volcano', 'snake viper serpent creature venom poison bite bit bitten', 'sheep lamb shepherd flock lion bird dove eagle camel donkey goat wolf herd', 'soldier army war battle sword chariot weapon guard arrested prison chains', 'king throne pharaoh governor pilate caesar palace crown court trial', 'dead died die death tomb grave buried funeral cross crucified calvary killed', 'desert wilderness sand exodus wandering dunes', 'wheat seed harvest field grain sower farm'].map(t => new Set(t.split(' ').map(root)));
 const about = L => TOPICS.map((t, i) => L.some(w => t.has(root(w))) ? i : -1).filter(i => i >= 0);

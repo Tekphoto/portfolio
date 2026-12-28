@@ -1,12 +1,16 @@
 // Opens a clip, hears it, and saves the finished mp4. Everything happens on the phone.
 import * as M from './lib/mediabunny.min.mjs';
-import { R, FPS, loudness, chunks, snap, brand, spell, length, relisten, recheck } from './plan.js';
+import { R, FPS, loudness, level, chunks, snap, brand, spell, length, relisten, recheck } from './plan.js';
 import { caption, title, verse, cover, roll, setType, loadType } from './draw.js';
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
 import { under } from './music.js';
+import { askAgain, smallWords } from './script.js';
 
+// iPhones on iOS 18 can read and write pictures, but not sound. They borrow a small sound reader, newer phones never load it.
+export const LENT = !('AudioDecoder' in globalThis); let lent; const ears = () => LENT ? lent ||= import('./ears.js').then(e => e.lendEars()).catch(e => { lent = null; throw new Error('A part of the page did not download over the network. Check your connection and try again.'); }) : null;
 export async function openClip(file) {
+  await ears();
   const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) });
   const video = await input.getPrimaryVideoTrack(), audio = await input.getPrimaryAudioTrack();
   if (!video) { // a voice recording: the picture will be B roll, or plain
@@ -66,7 +70,7 @@ export async function speechModel(tick) {
     const b = new Uint8Array(n); let o = 0; for (const p of parts) { b.set(p, o); o += p.length; }
     got[i] = b.buffer; await store('readwrite', s => s.put(b.buffer, 'sound' + i)).catch(() => {});
   }
-  const all = new Uint8Array(total); let o = 0; for (const b of got) { all.set(new Uint8Array(b), o); o += b.byteLength; }
+  const all = new Uint8Array(total); let o = 0; for (let i = 0; i < got.length; i++) { all.set(new Uint8Array(got[i]), o); o += got[i].byteLength; got[i] = null; }
   return { all, tokens: await (await fetch('./model/tokens.txt')).text() };
 }
 let worker, wait = new Map(), started;
@@ -78,17 +82,17 @@ function startWorker(tick) {
       await new Promise((ok, no) => {
         worker.onerror = e => no(new Error(e.message || 'no worker'));
         worker.onmessage = ({ data: d }) => { if (d.ready) return ok(); if (d.id == null) return no(new Error(d.error)); const w = wait.get(d.id); wait.delete(d.id); d.error ? w[1](new Error(d.error)) : w[0](d.words); };
-        worker.postMessage({ open: m.all, tokens: m.tokens, wasm }, [m.all.buffer]); // handed over, not copied: 130 MB matters on a phone
+        worker.postMessage({ open: m.all, tokens: m.tokens, wasm, lean: LENT }, [m.all.buffer]); // handed over, not copied: 130 MB matters on a phone
       });
     } catch (e) { // some views don't allow a second worker: listen on the page itself, a bit less smooth
       console.warn('listening on the page', e.message); worker?.terminate();
-      if (!m.all.byteLength) m = await speechModel(tick); const A = await import('./asr.js'), model = await A.open(m.all, m.tokens, wasm, 1);
+      if (!m.all.byteLength) m = await speechModel(tick); const A = await import('./asr.js'), model = await A.open(m.all, m.tokens, wasm, 1, LENT);
       worker = { terminate() { model.s.release?.(); }, postMessage({ id, pcm }) { setTimeout(() => A.hear(model, pcm).then(w => wait.get(id)[0](w), x => wait.get(id)[1](x)), 30); } };
     }
   })().catch(e => { started = null; throw e; });
 }
 export function stopWorker() { worker?.terminate(); worker = started = null; }
-export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted = () => {}, names = []) {
+export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted = () => {}, names = [], lines = []) {
   const db = loudness(pcm); if (!pcm.length) return [];
   await startWorker(p => tick('download', p));
   const C = chunks(db), words = heard.words; let k = heard.k; // picks up where it stopped last time
@@ -100,24 +104,41 @@ export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted
   }
   const real = await knownWords(), dur = clip.dur; tick('listen', 1);
   let fix = words.filter(w => /[a-z0-9]/i.test(w.w)); // then listen twice to the spots that made no sense
-  try { fix = await recheck(await relisten(fix, db, dur, ask, real), dur, ask, real); } catch (e) { console.warn('one listen only', e.message); }
+  try { fix = await recheck(await relisten(fix, db, dur, ask, real), dur, ask, real); fix = await askAgain(fix, lines, dur, ask); } catch (e) { console.warn('one listen only', e.message); }
   stopWorker(); // give the memory back before any video work
-  return spell(brand(snap(fix, db, dur), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), p: +w.p.toFixed(2) }));
+  const th = level(db), voiced = (a, b) => { let n = 0; for (let t = Math.round(a * 100); t < b * 100; t++) if (db[t] > th) n++; return n / 100; };
+  return spell(brand(smallWords(snap(fix, db, dur), lines, voiced), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), p: +w.p.toFixed(2) }));
 }
 
+// For a phone the listening part does not fit on: every stretch of voice counts as one word without a name, so the pauses can still be cut.
+export function bySound(pcm) {
+  const db = loudness(pcm), th = level(db), out = []; let a = -1, q = 0;
+  for (let i = 0; i <= db.length; i++) { const on = i < db.length && db[i] > th; if (on) { if (a < 0) a = i; q = 0; } else if (a >= 0 && (++q > 28 || (q > 9 && i - q - a > 250) || i === db.length)) { const b = i - q + 1; if (b - a > 12) out.push({ w: 'talking', a: a / 100, b: b / 100, p: 1, mute: 1 }); a = -1; q = 0; } }
+  return out;
+}
+
+// An edit can hold added clips. Each has its own stretch of time, starting at "at".
+const partsOf = clip => clip.parts || [{ ...clip, at: 0 }], inPart = (C, t) => { let r = C[0]; for (const c of C) if (t >= c.at - 1e-6) r = c; return r; };
 export function frameSize(clip) { return clip.h >= clip.w ? [1080, 1920] : [1920, 1080]; }
+// iOS 18 only writes to the phone's own storage from a worker
+async function keeper(name) {
+  const w = new Worker(new URL('./keeper.js', import.meta.url)), todo = new Map(); let id = 0; w.onmessage = ({ data: d }) => { const t = todo.get(d.id); todo.delete(d.id); d.error ? t[1](new Error(d.error)) : t[0](); }; w.onerror = e => { for (const t of todo.values()) t[1](new Error(e.message || 'no storage')); todo.clear(); };
+  const ask = (m, give = []) => new Promise((ok, no) => { todo.set(++id, [ok, no]); w.postMessage({ ...m, id }, give); }), end = () => ask({ done: 1 }).finally(() => w.terminate());
+  try { await ask({ name }); } catch (e) { w.terminate(); throw e; }
+  return new WritableStream({ write: c => { const d = c.data.slice().buffer; return ask({ data: d, at: c.position }, [d]); }, close: end, abort: () => end().catch(() => {}) });
+}
 export async function save(clip, P, pages, opt, tick, signal) {
-  const [W, H] = frameSize(clip), total = length(P), frames = Math.round(total * FPS), canvas = new OffscreenCanvas(W, H), c = canvas.getContext('2d', { alpha: false });
+  const C = partsOf(clip), anySound = C.some(c => c.audio), [W, H] = frameSize(clip), total = length(P), frames = Math.round(total * FPS), canvas = new OffscreenCanvas(W, H), c = canvas.getContext('2d', { alpha: false });
   if (opt.type) { setType(opt.type); await loadType(opt.type); }
   let gl = opt.grade && clip.video && new OffscreenCanvas(W, H), grade = gl && makeGrader(gl);
   if (gl && !grade && globalThis.document) { gl = document.createElement('canvas'); gl.width = W; gl.height = H; grade = makeGrader(gl); } // some browsers only do color on a canvas of the page
   let handle, target; const name = `finished ${Date.now()}.mp4`;
-  try { const root = await navigator.storage.getDirectory(); for await (const old of root.keys()) if (old.startsWith('finished')) await root.removeEntry(old).catch(() => {}); handle = await root.getFileHandle(name, { create: true }); target = new M.StreamTarget(await handle.createWritable(), { chunked: true, chunkSize: 4 << 20 }); }
+  try { const root = await navigator.storage.getDirectory(); for await (const old of root.keys()) if (old.startsWith('finished')) await root.removeEntry(old).catch(() => {}); handle = await root.getFileHandle(name, { create: true }); target = new M.StreamTarget(handle.createWritable ? await handle.createWritable() : await keeper(name), { chunked: true, chunkSize: 4 << 20 }); }
   catch { handle = null; target = new M.BufferTarget(); }
   const out = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: false }), target });
   const vs = new M.CanvasSource(canvas, { codec: 'avc', bitrate: 10e6, keyFrameInterval: 2, latencyMode: 'quality' }); out.addVideoTrack(vs, { frameRate: FPS });
   let as, ch = 1; const bed = opt.music ? await opt.music.get(frames * 1600) : null;
-  if (clip.audio || bed) {
+  if (anySound || bed) {
     if (!await M.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 })) {
       globalThis[Symbol.for('@mediabunny/aac-encoder:workerUrl')] = new URL('./lib/mediabunny-aac-encoder.worker.js', import.meta.url).href;
       (await import('./lib/mediabunny-aac-encoder.min.mjs')).registerAacEncoder();
@@ -126,16 +147,16 @@ export async function save(clip, P, pages, opt, tick, signal) {
   }
   try {
     await out.start();
-    const sink = clip.audio && new M.AudioSampleSink(clip.audio);
+    const sinks = new Map(C.map(c => [c, c.audio && new M.AudioSampleSink(c.audio)])), sink = anySound;
     const sound = async () => {
       if (!sink && !bed) return; const send = async (X, n) => { for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(X[0].subarray(a, a + m)); d.set(X[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); } };
       const raw = bed && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
       const voice = opt.voice && sink ? new Float32Array(frames * 1600) : null;
       if (sink) for (const p of P) {
-        signal.throwIfAborted(); let n = p.n * 48000 / FPS; const L = [new Float32Array(n), new Float32Array(n)]; let run = [], at = 0, len = 0, rate = 0;
-        const put = () => { if (!len) return; const o = Math.round((at - p.s) * 48000); for (let k = 0; k < 2; k++) { const x = new Float32Array(len); let q = 0; for (const r of run) { x.set(r[Math.min(k, r.length - 1)], q); q += r[0].length; } const y = resample(x, rate, 48000); for (let i = Math.max(0, -o); i < y.length && o + i < n; i++) L[k][o + i] = y[i]; } run = []; len = 0; };
+        signal.throwIfAborted(); const c = inPart(C, p.s), sk = sinks.get(c), from = p.s - c.at, upto = p.e - c.at; let n = p.n * 48000 / FPS; const L = [new Float32Array(n), new Float32Array(n)]; let run = [], at = 0, len = 0, rate = 0;
+        const put = () => { if (!len) return; const o = Math.round((at - from) * 48000); for (let k = 0; k < 2; k++) { const x = new Float32Array(len); let q = 0; for (const r of run) { x.set(r[Math.min(k, r.length - 1)], q); q += r[0].length; } const y = resample(x, rate, 48000); for (let i = Math.max(0, -o); i < y.length && o + i < n; i++) L[k][o + i] = y[i]; } run = []; len = 0; };
         // read a touch either side so the ends of each piece are whole
-        for await (const s of sink.samples(Math.max(0, p.s - .05), p.e + .08)) { if (!len) { at = s.timestamp; rate = s.sampleRate; } const pl = planes(s); run.push(pl.length > 2 ? [pl[0], pl[1]] : pl); len += s.numberOfFrames; s.close(); if (len > rate * 30) put(); }
+        if (sk) for await (const s of sk.samples(Math.max(0, from - .05), upto + .08)) { if (!len) { at = s.timestamp; rate = s.sampleRate; } const pl = planes(s); run.push(pl.length > 2 ? [pl[0], pl[1]] : pl); len += s.numberOfFrames; s.close(); if (len > rate * 30) put(); }
         put();
         const f = Math.min(288, n >> 1); for (const x of L) for (let i = 0; i < f; i++) { const g = .5 - .5 * Math.cos(Math.PI * i / f); x[i] *= g; x[n - 1 - i] *= g; }
         if (voice) { for (let i = 0; i < n; i++) voice[p.f * 1600 + i] = (L[0][i] + L[1][i]) / 2; continue; }
@@ -143,6 +164,10 @@ export async function save(clip, P, pages, opt, tick, signal) {
         for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(L[0].subarray(a, a + m)); d.set(L[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: p.o + a / 48000 }); await as.add(s); s.close(); }
       }
       if (voice) {
+        if (C.length > 1) { // a clip filmed closer or farther away: bring its voice to the level of the first one
+          const loud = C.map(c => { const mine = P.filter(p => inPart(C, p.s) === c), x = new Float32Array(mine.reduce((a, p) => a + p.n * 1600, 0)); let q = 0; for (const p of mine) { x.set(voice.subarray(p.f * 1600, (p.f + p.n) * 1600), q); q += p.n * 1600; } return x.length > 19200 ? lufs(x) : -70; }), base = loud[0] > -60 ? loud[0] : Math.max(...loud);
+          for (const p of P) { const l = loud[C.indexOf(inPart(C, p.s))], g = l > -60 ? 10 ** (Math.max(-15, Math.min(15, base - l)) / 20) : 1; if (Math.abs(g - 1) > .02) for (let i = p.f * 1600, e = (p.f + p.n) * 1600; i < e; i++) voice[i] *= g; }
+        }
         await cleanVoice(voice, () => signal.throwIfAborted());
         if (bed) { const X = [voice, Float32Array.from(voice)]; under(X, bed, opt.music.gain); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
       }
@@ -151,14 +176,16 @@ export async function save(clip, P, pages, opt, tick, signal) {
       as.close();
     };
     const picture = async () => {
-      const want = (function* () { for (const p of P) for (let k = 0; k < p.n; k++) yield p.s + (k + .5) / FPS; })();
+      // the pictures of one clip after another, in the order they play
+      const shots = async function* () { for (let i = 0; i < P.length;) { const c = inPart(C, P[i].s); let j = i; while (j < P.length && inPart(C, P[j].s) === c) j++; const run = P.slice(i, j); i = j;
+        if (!c.video) { for (const p of run) for (let k = 0; k < p.n; k++) yield [null, c]; continue; }
+        const want = (function* () { for (const p of run) for (let k = 0; k < p.n; k++) yield p.s - c.at + (k + .5) / FPS; })(); for await (const s of new M.VideoSampleSink(c.video).samplesAtTimestamps(want)) yield [s, c]; } };
       const when = typeof opt.grade === 'function' ? P.flatMap(p => Array.from({ length: p.n }, (_, k) => p.s + (k + .5) / FPS)) : null, light = when ? k => opt.grade(when[k]) : () => opt.grade;
-      const box = cover(clip.w, clip.h, W, H), over = overlay(opt.rolls || [], W, H); let n = 0, drawn = false;
-      const nothing = async function* () { for (let k = 0; k < frames; k++) yield null; };
+      const box = new Map(C.map(c => [c, cover(c.w, c.h, W, H)])), over = overlay(opt.rolls || [], W, H); let n = 0, drawn = false;
       try {
-        for await (const s of clip.video ? new M.VideoSampleSink(clip.video).samplesAtTimestamps(want) : nothing()) {
+        for await (const [s, from] of shots()) {
           signal.throwIfAborted();
-          if (s) { s.draw(c, ...box); s.close(); drawn = true; if (grade) { grade(canvas, W, H, light(n)); c.drawImage(gl, 0, 0); } } else if (!drawn || !clip.video) { c.fillStyle = clip.video ? '#000' : '#191512'; c.fillRect(0, 0, W, H); }
+          if (s) { s.draw(c, ...box.get(from)); s.close(); drawn = true; if (grade) { grade(canvas, W, H, light(n)); c.drawImage(gl, 0, 0); } } else if (!drawn || !clip.video) { c.fillStyle = clip.video ? '#000' : '#191512'; c.fillRect(0, 0, W, H); }
           await over.draw(c, n / FPS);
           if (opt.title) title(c, W, H, opt.title, n / FPS);
           if (opt.verses?.length) verse(c, W, H, opt.verses, n / FPS, opt.verseMove, opt.room);

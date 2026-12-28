@@ -54,9 +54,17 @@ export function features(pcm) {
   }
   return { out, T };
 }
-export async function open(modelBytes, tokensText, wasmBase, threads) {
+// A phone with little memory: leave the model's numbers where they are and only point to them, so they are never held twice.
+export function pointer(b) {
+  const T = new TextEncoder(), num = n => { const o = []; while (n > 127) { o.push(n % 128 | 128); n = Math.floor(n / 128); } o.push(n); return Uint8Array.from(o); }, join = a => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let q = 0; for (const x of a) { o.set(x, q); q += x.length; } return o; }, pack = (f, d) => join([num(f * 8 + 2), num(d.length), d]);
+  const walk = function* (a, e) { while (a < e) { const at = a; let k = 0, m = 1, c; const read = () => { k = 0; m = 1; do { c = b[a++]; k += (c & 127) * m; m *= 128; } while (c > 127); return k; }; const t = read(), w = t % 8; let s = a, n = a; if (w === 0) { read(); n = a; } else if (w === 2) { const l = read(); s = a; n = a + l; } else n = a + (w === 1 ? 8 : 4); yield [t >> 3, at, n, s]; a = n; } }, pair = (k, v) => pack(13, join([pack(1, T.encode(k)), pack(2, T.encode(String(v)))]));
+  const tensor = (s, e) => { const o = []; for (const [f, a, n, d] of walk(s, e)) if (f !== 14) o.push(f === 9 && n - d > 4096 ? join([pair('location', 'speech'), pair('offset', d), pair('length', n - d), num(14 * 8), num(1)]) : b.subarray(a, n)); return join(o); };
+  const graph = (s, e) => { const o = []; for (const [f, a, n, d] of walk(s, e)) o.push(f === 5 ? pack(5, tensor(d, n)) : b.subarray(a, n)); return join(o); };
+  const o = []; for (const [f, a, n, d] of walk(0, b.length)) o.push(f === 7 ? pack(7, graph(d, n)) : b.subarray(a, n)); return join(o);
+}
+export async function open(modelBytes, tokensText, wasmBase, threads, lean) {
   ort.env.wasm.wasmPaths = wasmBase; ort.env.wasm.wasmBinary = await (await big('lib/ort-wasm-simd-threaded.wasm')).arrayBuffer(); ort.env.wasm.numThreads = threads || 1; ort.env.logLevel = 'error';
-  const s = await ort.InferenceSession.create(modelBytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  const s = await ort.InferenceSession.create(lean ? pointer(modelBytes) : modelBytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all', ...(lean && { externalData: [{ path: 'speech', data: modelBytes }] }) });
   const toks = []; for (const l of tokensText.split('\n')) { const i = l.lastIndexOf(' '); if (i > 0) toks[+l.slice(i + 1)] = l.slice(0, i); }
   return { s, toks };
 }

@@ -96,6 +96,8 @@ export function matchScript(words, lines) {
   // the loose end of a take that was dropped goes with it
   for (let i = 1; i < n; i++) if (pos[i] < 0 && cut.has(i - 1) && words[i].a - words[i - 1].b < .3) { let j = i; while (j < n && pos[j] < 0 && (j === i || words[j].a - words[j - 1].b < .3)) j++; if (j - i <= 14) { const t = takes.find(t => t.opts.some((o, y) => y !== t.pick && o.includes(i - 1))), o = t?.opts.find((o, y) => y !== t.pick && o.includes(i - 1)); for (let k = i; k < j; k++) { cut.add(k); o?.push(k); pos[k] = -2; } } i = j; }
   const flat = lines.flat(); pos.forEach((p, i) => { if (p > 0 && X[p - 1] && pos[i - 1] === p - 2 && dist2(W[i], X[p - 1] + X[p])) { fix.push([i, flat[p - 1] + ' ' + flat[p]]); return; } if (/['’]/.test(words[i].w) && !/['’]\w/.test(flat[p] || '') && !/s['’]?s?$/i.test(words[i].w.replace(/[.,?!]/g, ''))) return; if (/n['’]t/i.test(flat[p] || '') && W[i + 1] === 'not' && !/n['’]t/i.test(words[i].w)) return; if (p >= 0 && (same(W[i], X[p]) || (/^[A-Z]/.test(flat[p]) && near(W[i], X[p]) && pos[i - 1] === p - 1 && pos[i + 1] === p + 1))) fix.push([i, flat[p]]); });
+  // "looking for snakes" where the script has "looking for that snake": he changed the line, so the word keeps its own ending
+  for (const f of fix) { const [i] = f, p = pos[i]; if (i && p > 0 && pos[i - 1] >= 0 && pos[i - 1] < p - 1 && W[i] === X[p] + 's') f[1] = flat[p].replace(/(\w)(\W*)$/, '$1s$2'); }
   // one unsure word between two that fit: the script knows better
   for (let i = 1; i < n - 1; i++) if (pos[i] === -1 && ((words[i].p ?? .5) < .8 || W[i].length < 3) && pos[i - 1] >= 0 && pos[i + 1] === pos[i - 1] + 2) { pos[i] = pos[i - 1] + 1; fix.push([i, flat[pos[i]]]); }
   // a tiny word heard where the script has one or two, like "in" for "with the"
@@ -109,6 +111,51 @@ export function matchScript(words, lines) {
   return { takes, cut: [...cut], fix, off, missing, pos, fit: pos.map((p, i) => p >= 0 && same(W[i], X[p])), said: lines.length - missing.length };
 }
 
+// ---------- hearing him better, with the script as the guide ----------
+// Between two words that fit the script, what was heard is not what the script has. Those short spots are worth a second listen.
+function spots(r, W, X, t) { const out = [], on = r.fit.map((f, i) => f ? i : -1).filter(i => i >= 0); for (let k = 1; k < on.length; k++) { const l = on[k - 1], z = on[k], p = r.pos[l], q = r.pos[z], c = z - l - 1, g = q - p - 1; if (q > p && (c || g) && g < 4 && c < 5 && !(c > 1 && !g) && t(z) - t(l) < 3) out.push({ l, z, c, want: X.slice(p + 1, q), p }); } return out; }
+// Hear each spot again with a little less around it. Only when the ear itself brings the script's words back do they go in, so a line he changed stays changed.
+export async function askAgain(words, lines, dur, hear) {
+  if (!lines?.length || words.length < 8) return words; const X = lines.flat(), V = words.map(w => ({ ...w, a: w.s, b: w.e })), r = matchScript(V, lines), S = spots(r, V, X, i => words[i].s).slice(0, 30), swap = [];
+  for (const { l, z, c, want } of S) {
+    const need = want.map(norm), a = norm(words[l].w), b = norm(words[z].w); if (V.slice(l + 1, z).map(w => norm(w.w)).join(' ') === need.join(' ')) continue; let hits = 0, best = null;
+    for (const [m, n] of [[1, 1], [2, 2], [0, 1], [3, 1], [1, 3]]) {
+      const from = Math.max(0, words[Math.max(0, l - m)].s - .1), to = Math.min(dur, words[Math.min(words.length - 1, z + n)].e + .1); if (to - from > 7) continue;
+      const got = (await hear(from, to)).map(x => ({ ...x, s: x.s + from, e: x.e + from, k: norm(x.w) })).filter(x => x.k);
+      for (let i = 0; i + need.length + 1 < got.length; i++) if (same(got[i].k, a) && need.every((x, j) => got[i + 1 + j].k === x) && same(got[i + 1 + need.length].k, b) && got.slice(i + 1, i + 1 + need.length).every(x => (x.p ?? 1) > .4)) { hits++; best ??= got.slice(i + 1, i + 1 + need.length); break; }
+      if (hits >= (need.length ? 1 : 2)) break;
+    }
+    if (best && hits >= (need.length ? 1 : 2)) swap.push({ l, z, c, best });
+  }
+  for (const { l, z, c, best } of swap.reverse()) { const s = words[l + 1].s, e = words[z - 1]?.e; if (best.length) { best[0].s = Math.max(best[0].s, words[l].e - .02); words.splice(l + 1, c, ...best.map(({ k, ...x }) => x)); } else { words[z].s = Math.min(words[z].s, s); words.splice(l + 1, c); } }
+  return words;
+}
+// A small word said so fast that the ear skipped it, like "that" in "looking for that snake". It goes back in only if there is more voice in that spot than the next word needs.
+const takes1 = w => .028 + .0545 * norm(w).length;
+export function smallWords(words, lines, voiced) {
+  if (!lines?.length || words.length < 8) return words; const X = lines.flat(), r = matchScript(words, lines), add = [];
+  for (let z = 1; z < words.length; z++) { const l = z - 1, p = r.pos[l]; if (!r.fit[l] || !r.fit[z] || r.pos[z] !== p + 2 || words[l].hum) continue; const m = X[p + 1], gap = words[z].a - words[l].b; if (!/^(that|the|a|an|it|is|to|of|and|his|her|he|in|i)$/.test(norm(m)) || gap < .05 || gap > .3) continue;
+    if (voiced(words[l].b, words[z].b) - takes1(words[z].w) >= takes1(m) * .62) { const from = words[l].b + .01, to = Math.max(words[z].a, from + .09); add.push([z, { w: m, s: from, e: to, a: from, b: to, p: .6 }]); words[z].a = Math.max(words[z].a, to); } }
+  for (const [z, w] of add.reverse()) words.splice(z, 0, w); return words;
+}
+// How alike two bits of speech sound, from their letters
+const sound = t => t.toLowerCase().replace(/n['’]t\b/g, 'nan').replace(/nnan/g, 'nan').replace(/(\w{3})e\b/g, '$1').replace(/[^a-z]/g, '').replace(/ph/g, 'f').replace(/x/g, 'ks').replace(/ck|[cq]/g, 'k').replace(/z/g, 's').replace(/[aeiouy]+/g, 'a').replace(/(.)\1+/g, '$1');
+const alike = (a, b) => { a = sound(a); b = sound(b); let p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = q; } return 1 - p[b.length] / Math.max(a.length, b.length, 1); };
+// Still not the script's words, but they sound like them, like "was in a show" for "wasn't a show", or they are no words at all: the caption takes the script's.
+// Words he really said another way sound different, so they stay. A heard word with no word of its own joins its neighbor.
+function trust(W, r, sub, X, known) {
+  const n = W.length, at = new Array(n).fill(-3), fit = []; sub.forEach((i, k) => { at[i] = r.pos[k]; fit[i] = r.fit[k]; }); const on = []; for (let i = 0; i < n; i++) if (fit[i] && !W[i].cut) on.push(i); const done = new Set(), back = new Map(sub.map((i, k) => [i, k]));
+  for (let k = 1; k < on.length; k++) {
+    const l = on[k - 1], z = on[k], p = at[l], q = at[z], g = q - p - 1, mid = []; for (let i = l + 1; i < z; i++) if (norm(W[i].w) && !W[i].hum) mid.push(i); const c = mid.length; if (!c || q <= p || g > 3 || c > 4 || W[z].a - W[l].b > 2.2) continue;
+    const gap = i => W[i].a - W[i - 1].b; let close = gap(l + 1) <= .3 || gap(z) <= .3; for (let i = l + 2; i < z; i++) if (gap(i) > .3) close = false; if (!close) continue;
+    const want = X.slice(p + 1, q), heard = mid.map(i => W[i].w), odd = known && heard.some(w => !known.has(norm(w)) && !/\d/.test(w)), name = !g && c === 1 && /^['"]?[A-Z]/.test(X[p]) && /^[A-Z]/.test(X[q]) && !/[.?!,]/.test(X[p]);
+    if (mid.some(i => W[i].cut && !odd)) continue; if (!name && (!g || (c === 1 && g === 1 && !odd) || !(odd && c < 3 || alike(heard.join(' '), want.join(' ')) >= (mid.some(i => norm(W[i].w).length > 3 && (W[i].p ?? 1) >= .75) ? .75 : .58)))) continue;
+    if (name) { W[mid[0]].join = 1; W[mid[0]].w = ''; } else mid.forEach((i, j) => { W[i].w = j < Math.min(c, g) - 1 || (c > g && j < g) ? want[j] : j >= g ? '' : want.slice(j).join(' '); if (!W[i].w) W[i].join = -1; });
+    for (const i of mid) { delete W[i].cut; delete W[i].auto; delete W[i].off; done.add(i); const b = back.get(i); if (b != null) { r.fit[b] = !W[i].join; r.pos[b] = W[i].join ? -4 : Math.min(q - 1, p + 1 + mid.indexOf(i)); } }
+  }
+  return done;
+}
+
 // talk about the filming itself, or to somebody next to him
 const SELF = /\b(how (do|would|should) (i|you) (say|pronounce|read)|pronounc\w*|whats next|what comes next|where (was|am) i|what (was|am) i (saying|doing)|hold on|hang on|one sec\w*|(this|the|my) (camera|mic|microphone|phone|battery|teleprompter|recording|script)|let me (fix|see|check|do|try|start|say|get|move|turn|read)|(i|im|am|is it|are we) (still )?(recording|filming)|i forgot|i messed|i cant (say|talk|speak|read)|im sorry|excuse me|be quiet|buddy|(its|it is) (so )?(hot|cold|loud)|that (was|sounded|sounds) (bad|wrong|weird|good|better)|next line)\b/;
 const flatN = l => l.reduce((n, x) => n + x.length, 0);
@@ -117,13 +164,13 @@ export function applyScript(S, lines, known) {
   const scenes = lines.scenes;
   for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; }
   // "keychains" in the script can be heard as "key chains"
-  const pair = new Map(); for (let i = 1; i < S.words.length; i++) { const a = norm(S.words[i - 1].w), b = norm(S.words[i].w); if (a.length > 1 && b.length > 1) pair.set(a + b, a.length); }
-  lines = lines.map(l => l.flatMap(w => { const x = norm(w), k = x.length > 5 && pair.get(x), lead = w.search(/[A-Za-z0-9]/); return k && !S.words.some(y => norm(y.w) === x) && /^[A-Za-z0-9]+$/.test(w.slice(lead).replace(/[.,?!:;'"’”]+$/, '')) ? [w.slice(0, lead + k), w.slice(lead + k)] : [w]; }));
+  const pair = new Map(), split = new Map(); for (let i = 1; i < S.words.length; i++) { const a = norm(S.words[i - 1].w), b = norm(S.words[i].w); if (a.length > 1 && b.length > 1) pair.set(a + b, a.length); }
+  lines = lines.map(l => l.flatMap(w => { const x = norm(w), k = x.length > 5 && pair.get(x), lead = w.search(/[A-Za-z0-9]/); if (!(k && !S.words.some(y => norm(y.w) === x) && /^[A-Za-z0-9]+$/.test(w.slice(lead).replace(/[.,?!:;'"’”]+$/, '')))) return [w]; split.set(x, w); return [w.slice(0, lead + k), w.slice(lead + k)]; }));
   // first set aside what he says to himself, then match the rest
   const calls = sceneCalls(S.words, scenes), own = findTakes(S.words, known); for (const i of [...own.asides, ...own.gave, ...calls]) S.words[i].cut = S.words[i].auto = 1;
   const sub = S.words.map((w, i) => i).filter(i => !S.words[i].auto), r = matchScript(sub.map(i => S.words[i]), lines), back = a => a.map(i => sub[i]);
   const m = { ...r, cut: back(r.cut), off: back(r.off), fix: r.fix.map(([i, t]) => [sub[i], t]), takes: r.takes.map(t => ({ pick: t.pick, opts: t.opts.map(back) })) };
-  for (const i of m.cut) S.words[i].cut = 1; for (const [i, t] of m.fix) S.words[i].w = t; for (const i of m.off) S.words[i].off = 1;
+  for (const i of m.cut) S.words[i].cut = 1; for (const [i, t] of m.fix) S.words[i].w = t; for (const i of m.off) S.words[i].off = 1; for (let i = 1; i < S.words.length; i++) { const x = split.get(norm(S.words[i - 1].w) + norm(S.words[i].w)); if (x && !S.words[i].cut && !S.words[i - 1].cut) { S.words[i - 1].w = x; S.words[i].w = ''; S.words[i].join = -1; } } const sure = trust(S.words, r, sub, lines.flat(), known); if (sure.size) m.off = m.off.filter(i => !sure.has(i));
   // little asides the script doesn't have: fillers always, and a few loose words standing by themselves
   const has = new Set(lines.flat().map(norm)), W = S.words, n = W.length, fill = /^(ok|okay|kay|okey|alright|um|uh|hmm|oh|o|sorry)$/; W.forEach(w => { const x = norm(w.w); if (!w.cut && fill.test(x) && !has.has(x)) w.cut = w.auto = 1; });
   const wall = i => i <= 0 || i >= n || W[i].a - W[i - 1].b > .2 || W[i - 1].cut || W[i]?.cut || /[.?!]['"’]?$/.test(W[i - 1].w), fixed = new Set(m.fix.map(f => f[0]));
