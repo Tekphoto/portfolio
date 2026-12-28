@@ -35,6 +35,16 @@ export function unheard(words, db, dur) {
   }
   return out;
 }
+// Is this sound the front or the back of the word beside it, like the "Me" in "Mexico"? Hear that word with it and without it: if only the whole of it makes the word, it stays.
+async function part(words, g, dur, hear, known) {
+  const key = w => w.w.toLowerCase().replace(/[^a-z0-9]/g, ''), L = words[g.i - 1], N = words[g.i]; if (g.b - g.a > .6) return false;
+  const is = async (from, to, k) => { const r = (await hear(Math.max(0, from), Math.min(dur, to))).filter(x => key(x)); return r.length === 1 && key(r[0]) === k; };
+  const bit = w => known && (key(w).length === 1 ? !/^[aio0-9]$/.test(key(w)) : !known.has(key(w)) && !/^[A-Z]/.test(w.w)); // beside a word that is only a bit of a word
+  if (N && N.s - g.b < .15 && bit(N)) { N.s = Math.min(N.s, g.a + .04); return true; } if (L && g.a - L.e < .2 && bit(L)) { L.e = Math.max(L.e, g.b); return true; }
+  if (N && N.s - g.b < .15 && await is(g.a - .1, N.e + .1, key(N)) && !await is(g.b, N.e + .1, key(N))) { N.s = Math.min(N.s, g.a + .04); return true; }
+  if (L && g.a - L.e < .2 && await is(L.s - .08, g.b + .1, key(L)) && !await is(L.s - .08, g.a, key(L))) { L.e = Math.max(L.e, g.b); return true; }
+  return false;
+}
 // Put what the second listen found where it belongs. Real words go in as words; a sound that is no word at all goes in as a mumble, to be cut.
 export async function relisten(words, db, dur, hear, known) {
   const add = [];
@@ -43,7 +53,7 @@ export async function relisten(words, db, dur, hear, known) {
     const got = (await hear(from, to)).map(w => ({ ...w, s: w.s + from, e: w.e + from, k: w.w.toLowerCase().replace(/[^a-z0-9]/g, '') })).filter(w => w.k);
     const real = got.filter(w => w.p > .5 && (known?.has(w.k) ?? true));
     if (real.length && real.length >= got.length / 2) add.push(...real.filter(w => !(w.k === near[0] && w.s < g.a + .06) && !(w.k === near[1] && late && w.e > g.b - .06)).map(({ k, ...w }) => w));
-    else add.push({ w: '...', s: g.a, e: g.b, p: 0, hum: 1 });
+    else if (!await part(words, g, dur, hear, known)) add.push({ w: '...', s: g.a, e: g.b, p: 0, hum: 1 });
   }
   return [...words, ...add].sort((x, y) => x.s - y.s);
 }
@@ -81,8 +91,24 @@ export function snap(words, db, dur) {
     if (!quiet && next - w.e > .6) b = dip(w.e + .2, w.e + .36); // a mumble with no words in it: let the word end, and leave the rest to be cut
     w.a = Math.max(0, a); w.b = Math.min(dur, Math.max(w.a + .06, b - quiet * .01));
   });
+  whole(words, db, dur, th);
   return words;
 }
+// Never cut into a word. Some letters hold the breath for a moment, like the X in Mexico, and that tiny silence looks like a pause.
+// So any voice left over right beside a word goes back to that word, and the soft start or end of a word gets room of its own (i before it, o after it).
+export function whole(words, db, dur, th) {
+  const lo = pct(db, .1), hi = pct(db, .92), soft = lo + Math.max(3.5, (th - lo) * .5), at = t => db[t] ?? -99, n = words.length, F = t => Math.round(t * 100);
+  const runs = (a, b) => { const out = []; let r = null; for (let t = a; t < b; t++) { if (at(t) > soft) { r ||= { a: t, b: t, top: -99 }; r.b = t + 1; r.top = Math.max(r.top, at(t)); } else if (r) { out.push(r); r = null; } } if (r) out.push(r); return out.filter(r => r.top > th && r.b - r.a >= 2); };
+  const goes = (r, gap, reach, far) => gap <= (r.top > hi - 24 ? far : 9) && reach <= (r.top > hi - 24 ? 55 : 22);
+  for (let i = 0; i <= n; i++) {
+    const p = words[i - 1], w = words[i], A = p ? F(p.b) : 0, B = w ? F(w.a) : F(dur); if (B - A < 3) continue; const R = runs(A, B); if (!R.length) continue;
+    if (w && !w.hum) { let c = B; while (R.length) { const r = R[R.length - 1]; if (!goes(r, c - r.b, B - r.a, 15)) break; c = r.a; R.pop(); } if (c < B) w.a = Math.max(p ? p.b : 0, c / 100); }
+    if (p && !p.hum) { let c = A; while (R.length) { const r = R[0]; if (!goes(r, r.a - c, r.b - A, 13)) break; c = r.b; R.shift(); } if (c > A) p.b = Math.min(w ? w.a : dur, c / 100); }
+  }
+  words.forEach((w, i) => { delete w.i; delete w.o; if (w.hum) return; const A = i ? F(words[i - 1].b) : 0, B = i < n - 1 ? F(words[i + 1].a) : F(dur); let a = F(w.a), b = F(w.b); while (a > A && F(w.a) - a < 12 && (at(a - 1) > soft || at(a - 2) > soft)) a--; while (b < B && b - F(w.b) < 20 && (at(b) > soft || at(b + 1) > soft)) b++; const x = (F(w.a) - a) / 100, y = (b - F(w.b)) / 100; if (x > .02) w.i = x; if (y > .05) w.o = y; });
+  return words;
+}
+export const padIn = w => Math.max(PAD_IN, (w.i || 0) + .04), padOut = w => Math.max(PAD_OUT, (w.o || 0) + .05);
 
 // Group words into lines he can read, cut or bring back.
 export function lines(words, brk = () => false) {
@@ -107,15 +133,16 @@ export function pieces(s, dur) {
     if (joined) { cur.e = w.b; cur.i1 = i + 1; }
     else {
       const from = p >= 0 ? W[p].b : add?.at || 0;
-      let a = s.keep[i] && (p < 0 || W[p].cut || last !== p) ? from : Math.max(from, w.a - PAD_IN);
+      let a = s.keep[i] && (p < 0 || W[p].cut || last !== p) ? from : Math.max(from + (p >= 0 && W[p].cut ? W[p].o || 0 : 0), w.a - padIn(w));
       cur = { s: a, e: w.b, i0: i, i1: i + 1, lo: add ? add.at : t0, hi: add ? add.at + add.dur : t1, end: add ? add.at + add.dur : dur }; out.push(cur);
     }
     last = i;
   });
   if (W.length) out.forEach(p => {
     const n = p.i1, x = M.next[n - 1], lim = x >= 0 ? W[x].a : p.end;
-    p.e = s.keep[n] && (x === n ? W[n].cut : x < 0 && n === W.length) ? lim : Math.min(Math.max(p.e, lim - .01), p.e + PAD_OUT);
+    p.e = s.keep[n] && (x === n ? W[n].cut : x < 0 && n === W.length) ? lim : Math.min(Math.max(p.e, lim - .01 - (x >= 0 && W[x].cut ? W[x].i || 0 : 0)), p.e + padOut(W[n - 1]));
   });
+  for (let k = 1; k < out.length; k++) if (out[k].s < out[k - 1].e && out[k].s > out[k - 1].s && out[k].lo === out[k - 1].lo) out[k].s = out[k - 1].e; // two soft edges that meet play once
   let f = 0;
   return out.map(({ lo = t0, hi = t1, end, ...p }) => {
     p.s = Math.max(p.s, lo); p.e = Math.min(p.e, hi);

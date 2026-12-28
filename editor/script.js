@@ -138,6 +138,19 @@ export function smallWords(words, lines, voiced) {
     if (voiced(words[l].b, words[z].b) - takes1(words[z].w) >= takes1(m) * .62) { const from = words[l].b + .01, to = Math.max(words[z].a, from + .09); add.push([z, { w: m, s: from, e: to, a: from, b: to, p: .6 }]); words[z].a = Math.max(words[z].a, to); } }
   for (const [z, w] of add.reverse()) words.splice(z, 0, w); return words;
 }
+// Words of the script that nobody heard, with voice right where they belong: that voice is those words, so it stays and gets their name.
+// "sound" gives how much voice there is between two times and where it starts and ends. Without it only the mumbles already in the list are looked at.
+export function lostWords(words, lines, sound) {
+  if (!lines?.length || words.length < 8) return words; const X = lines.flat(), on = words.map((w, i) => i).filter(i => !words[i].hum && norm(words[i].w)), r = matchScript(on.map(i => words[i]), lines), add = [];
+  for (let k = 0; k <= on.length; k++) {
+    const l = k ? on[k - 1] : -1, z = k < on.length ? on[k] : words.length; if ((k && !r.fit[k - 1]) || (k < on.length && !r.fit[k])) continue; const p = k ? r.pos[k - 1] : -1, q = k < on.length ? r.pos[k] : X.length, g = q - p - 1; if (g < 1 || g > 3) continue;
+    const want = X.slice(p + 1, q), need = want.reduce((s, w) => s + takes1(w), 0), hums = []; for (let i = l + 1; i < z; i++) if (words[i].hum) hums.push(i);
+    const got = sound ? sound(k ? words[l].b : 0, z < words.length ? words[z].a : 1e9) : hums.length ? [hums.reduce((s, i) => s + words[i].b - words[i].a, 0), words[hums[0]].a, words[hums[hums.length - 1]].b] : [0]; if (got[0] < Math.max(.1, need * .6) || got[0] > need * 3 + .4 || got[2] - got[1] > got[0] * 2 + .3) continue;
+    const w = { w: want.join(' '), s: got[1], e: got[2], a: got[1], b: got[2], p: .6 };
+    if (hums.length) { Object.assign(words[hums[0]], w); delete words[hums[0]].hum; hums.slice(1).forEach(i => { words[i].a = words[i].b = got[2]; }); } else add.push([z, w]);
+  }
+  for (const [z, w] of add.reverse()) words.splice(z, 0, w); return words;
+}
 // How alike two bits of speech sound, from their letters
 const sound = t => t.toLowerCase().replace(/n['’]t\b/g, 'nan').replace(/nnan/g, 'nan').replace(/(\w{3})e\b/g, '$1').replace(/[^a-z]/g, '').replace(/ph/g, 'f').replace(/x/g, 'ks').replace(/ck|[cq]/g, 'k').replace(/z/g, 's').replace(/[aeiouy]+/g, 'a').replace(/(.)\1+/g, '$1');
 const alike = (a, b) => { a = sound(a); b = sound(b); let p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = q; } return 1 - p[b.length] / Math.max(a.length, b.length, 1); };
@@ -163,6 +176,7 @@ const flatN = l => l.reduce((n, x) => n + x.length, 0);
 export function applyScript(S, lines, known) {
   const scenes = lines.scenes;
   for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; }
+  if (!S.adds?.length) lostWords(S.words, lines);
   // "keychains" in the script can be heard as "key chains"
   const pair = new Map(), split = new Map(); for (let i = 1; i < S.words.length; i++) { const a = norm(S.words[i - 1].w), b = norm(S.words[i].w); if (a.length > 1 && b.length > 1) pair.set(a + b, a.length); }
   lines = lines.map(l => l.flatMap(w => { const x = norm(w), k = x.length > 5 && pair.get(x), lead = w.search(/[A-Za-z0-9]/); if (!(k && !S.words.some(y => norm(y.w) === x) && /^[A-Za-z0-9]+$/.test(w.slice(lead).replace(/[.,?!:;'"’”]+$/, '')))) return [w]; split.set(x, w); return [w.slice(0, lead + k), w.slice(lead + k)]; }));
@@ -194,8 +208,9 @@ export function applyScript(S, lines, known) {
       // the script has about as many words he never said right here: he put that line in his own words, or it was misheard
       // or he slipped a few words of his own into the line without stopping: that is a change he made on purpose, so it stays and shows in the list
       let i = live[a], j = live[b - 1]; const i0 = i; while (i > 0 && W[i - 1].cut && fill.test(norm(W[i - 1].w))) i--; const gap = k => k > 0 && k < n ? W[k].a - W[k - 1].b : 9, bad = k => W[k]?.cut && !!norm(W[k].w) && !/^(um+|uh+|ah+|oh?|so|and|okay|ok)$/.test(norm(W[k].w));
-      const flows = c <= 16 && j - i0 < c + 2 && gap(i) <= .45 && (gap(j + 1) <= .6 || gap(i) <= .36) && !bad(i - 1) && !bad(j + 1) && !SELF.test(live.slice(a, b).map(k => norm(W[k].w)).join(' '));
-      if (gone < c * .5 && !flows) for (let k = a; k < b; k++) W[live[k]].cut = W[live[k]].auto = 1; a = b; }
+      const own = live.slice(a, b).map(k => norm(W[k].w)), self = SELF.test(own.join(' ')), size = x => x.reduce((n, w) => n + norm(w).length, 0), fills = gone > 0 && gone < 4 && c < 5 && a > 0 && b < live.length && !self && lineAt[p] === lineAt[q] && size(own) <= size(lines.flat().slice(p + 1, q)) * 1.7; // one word of the script heard as a few small ones
+      const flows = c <= 16 && j - i0 < c + 2 && gap(i) <= .45 && (gap(j + 1) <= .6 || gap(i) <= .36) && !bad(i - 1) && !bad(j + 1) && !self;
+      if (gone < c * .5 && !flows && !fills) for (let k = a; k < b; k++) W[live[k]].cut = W[live[k]].auto = 1; a = b; }
   }
   const left = S.words.map((w, i) => i).filter(i => !S.words[i].cut), f = findTakes(left.map(i => S.words[i]), known), on = new Set(m.off);
   for (const i of [...f.asides, ...f.slips]) if (S.words[left[i]].off) S.words[left[i]].cut = S.words[left[i]].auto = 1;

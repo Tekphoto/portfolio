@@ -1,13 +1,13 @@
 // Opens a clip, hears it, and saves the finished mp4. Everything happens on the phone.
 import * as M from './lib/mediabunny.min.mjs';
-import { R, FPS, loudness, level, chunks, snap, brand, spell, length, relisten, recheck } from './plan.js';
+import { R, FPS, loudness, level, chunks, snap, whole, brand, spell, length, relisten, recheck } from './plan.js';
 import { caption, title, verse, cover, roll, setType, loadType } from './draw.js';
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
 import { under } from './music.js';
 import { mixIn } from './fx.js';
 import { SMALL, grey, slide, calm, size, SHAKY, spotIn } from './motion.js';
-import { askAgain, smallWords } from './script.js';
+import { askAgain, smallWords, lostWords } from './script.js';
 
 // iPhones on iOS 18 can read and write pictures, but not sound. They borrow a small sound reader, newer phones never load it.
 export const LENT = !('AudioDecoder' in globalThis); let lent; const ears = () => LENT ? lent ||= import('./ears.js').then(e => e.lendEars()).catch(e => { lent = null; throw new Error('A part of the page did not download over the network. Check your connection and try again.'); }) : null;
@@ -115,15 +115,17 @@ export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted
   try { fix = await recheck(await relisten(fix, db, dur, ask, real), dur, ask, real); fix = await askAgain(fix, lines, dur, ask); } catch (e) { console.warn('one listen only', e.message); }
   stopWorker(); // give the memory back before any video work
   const th = level(db), voiced = (a, b) => { let n = 0; for (let t = Math.round(a * 100); t < b * 100; t++) if (db[t] > th) n++; return n / 100; };
+  const sound = (a, b) => { let x = -1, y = 0, n = 0; for (let t = Math.round(a * 100); t < Math.min(db.length, b * 100); t++) if (db[t] > th) { if (x < 0) x = t; y = t + 1; n++; } return [n / 100, x / 100, y / 100]; };
   const loudOf = w => { let s = 0, n = 0; for (let t = Math.round(w.a * 100); t < w.b * 100; t++) if (db[t] > th - 12) { s += db[t]; n++; } return n ? { v: Math.round(s / n) } : {}; }; // how loud each word is, to tell when a take fades away
-  return spell(brand(smallWords(snap(fix, db, dur), lines, voiced), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), p: +w.p.toFixed(2), ...loudOf(w) }));
+  return spell(brand(lostWords(smallWords(snap(fix, db, dur), lines, voiced), lines, sound), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), ...(w.i ? { i: +w.i.toFixed(2) } : {}), ...(w.o ? { o: +w.o.toFixed(2) } : {}), p: +w.p.toFixed(2), ...loudOf(w) }));
 }
 
+export function heal(words, pcm, dur) { const db = loudness(pcm); return whole(words, db, dur, level(db)); }
 // For a phone the listening part does not fit on: every stretch of voice counts as one word without a name, so the pauses can still be cut.
 export function bySound(pcm) {
   const db = loudness(pcm), th = level(db), out = []; let a = -1, q = 0;
   for (let i = 0; i <= db.length; i++) { const on = i < db.length && db[i] > th; if (on) { if (a < 0) a = i; q = 0; } else if (a >= 0 && (++q > 28 || (q > 9 && i - q - a > 250) || i === db.length)) { const b = i - q + 1; if (b - a > 12) out.push({ w: 'talking', a: a / 100, b: b / 100, p: 1, mute: 1 }); a = -1; q = 0; } }
-  return out;
+  return whole(out, db, pcm.length / R, th);
 }
 
 // An edit can hold added clips. Each has its own stretch of time, starting at "at".

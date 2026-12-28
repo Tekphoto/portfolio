@@ -111,6 +111,9 @@ async function begin(f, made) {
     const X = await E(); let fresh = 0, redo = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); if (made && !made.more) show1(); else if (clip.video) { const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5); } else { $('workTitle').textContent = 'Opening your recording'; show1(); }
     const old = made?.words || made?.guess ? null : await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
     if (old?.words && !older) { S = old; if (!S.takes) fresh = 1; else if (!(S.v >= 6)) { redo = JSON.stringify({ ...S, v: 6 }); S.words = await recheck(S.words, clip.dur, async () => [], known); S.v = 6; S.again = 1; } }
+    if (old?.words && !older && S.ear !== 2 && clip.audio && !S.deaf && !S.made && !S.silent) try { // an edit from before: give clipped words their missing bits back
+      say('Checking the edges of your words'); X.heal(S.words.filter(w => !S.adds?.length || w.a < S.adds[0].at - 1e-6), await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); }), clip.dur); S.ear = 2;
+    } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('word edges stay', e?.message); }
     else if (made?.words) { autoBtn(true); S = { v: 6, words: made.words, keep: {}, trim: [0, clip.dur], captions: true, middle: .64, takes: [], made: 1, silent: 1, voice: false, script: LS.get('script') }; fresh = 2; }
     else {
       autoBtn(true); say(made && !made.more ? 'Lining up the words' : 'Reading the sound'); const pcm = await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); });
@@ -120,7 +123,7 @@ async function begin(f, made) {
       if (LENT && IOS) LS.set('ears ' + f.size, tries + 1);
       if (!deaf) try { words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names(), parseScript(older?.script || LS.get('script')).lines); } catch (e) { LS.del('ears ' + f.size); if (!LENT || !IOS || e?.name === 'AbortError' || /fetch|network|download/i.test(e?.message)) throw e; console.warn('no listening', e?.message); X.stopWorker(); deaf = true; }
       LS.del('ears ' + f.size); if (deaf) words = X.bySound(pcm);
-      S = { v: 6, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
+      S = { v: 6, ear: 2, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
       if (made?.guess && deaf) { S.words = made.guess; S.captions = true; delete S.deaf; S.silent = 0; }
       if (older) { for (const k of ['trim', 'captions', 'look', 'voice', 'title', 'type']) if (older[k] != null && older[k] !== '') S[k] = older[k]; S.again = 1; }
     }
