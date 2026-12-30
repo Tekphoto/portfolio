@@ -149,8 +149,7 @@ export async function save(clip, P, pages, opt, tick, signal) {
   const out = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: false }), target });
   const vs = new M.CanvasSource(canvas, { codec: 'avc', bitrate: 10e6, keyFrameInterval: 2, latencyMode: 'quality' }); out.addVideoTrack(vs, { frameRate: FPS });
   let as, ch = 1; const bed = opt.music ? await opt.music.get(frames * 1600) : null;
-  const effects = opt.fx?.length ? opt.fx : null;
-  if (anySound || bed || effects) {
+  if (anySound || bed) {
     if (!await M.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 })) {
       globalThis[Symbol.for('@mediabunny/aac-encoder:workerUrl')] = new URL('./lib/mediabunny-aac-encoder.worker.js', import.meta.url).href;
       (await import('./lib/mediabunny-aac-encoder.min.mjs')).registerAacEncoder();
@@ -161,8 +160,8 @@ export async function save(clip, P, pages, opt, tick, signal) {
     await out.start();
     const sinks = new Map(C.map(c => [c, c.audio && new M.AudioSampleSink(c.audio)])), sink = anySound;
     const sound = async () => {
-      if (!sink && !bed && !effects) return; const send = async (X, n) => { for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(X[0].subarray(a, a + m)); d.set(X[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); } };
-      const fx = effects, raw = (bed || fx) && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
+      if (!sink && !bed) return; const send = async (X, n) => { for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(X[0].subarray(a, a + m)); d.set(X[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); } };
+      const fx = opt.fx?.length ? opt.fx : null, raw = (bed || fx) && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
       const voice = opt.voice && sink ? new Float32Array(frames * 1600) : null;
       if (sink) for (const p of P) {
         signal.throwIfAborted(); const c = inPart(C, p.s), sk = sinks.get(c), from = p.s - c.at, upto = p.e - c.at; let n = p.n * 48000 / FPS; const L = [new Float32Array(n), new Float32Array(n)]; let run = [], at = 0, len = 0, rate = 0;
