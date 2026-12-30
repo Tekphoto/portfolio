@@ -46,7 +46,7 @@ let soft; export function roll(c, W, H, src, w, h, v, t) {
 // The opening title: each line bursts in huge and see through, slides across, then drops into place at the top left. Gone at 3.2 seconds.
 export const TITLE = 3.2;
 const ease = x => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3, mix = (a, b, k) => a + (b - a) * k;
-function halves(t) { const w = t.toUpperCase().replace(/["“”]/g, '').replace(/[.,;:]+$/, '').split(/\s+/).filter(Boolean); if (w.length < 3) return [w.join(' ')]; let b = 1, bd = 1e9; for (let i = 1; i < w.length; i++) { const d = Math.abs(w.slice(0, i).join(' ').length * .95 - w.slice(i).join(' ').length); if (d < bd) { bd = d; b = i; } } return [w.slice(0, b).join(' '), w.slice(b).join(' ')]; }
+export function halves(t) { const w = t.toUpperCase().replace(/["“”]/g, '').replace(/[.,;:]+$/, '').split(/\s+/).filter(Boolean); if (w.length < 3) return [w.join(' ')]; let b = 1, bd = 1e9; for (let i = 1; i < w.length; i++) { const d = Math.abs(w.slice(0, i).join(' ').length * .95 - w.slice(i).join(' ').length); if (d < bd) { bd = d; b = i; } } return [w.slice(0, b).join(' '), w.slice(b).join(' ')]; }
 let tiny; function word(c, s, x, y, px, alpha, blocky) { // baseline at y
   c.save(); c.globalAlpha = alpha; c.font = tfont(px); c.textBaseline = 'alphabetic'; c.textAlign = 'left';
   if (blocky > 1) { const w = Math.ceil(c.canvas.width / blocky), h = Math.ceil(px * 1.3 / blocky); tiny ||= new OffscreenCanvas(8, 8); tiny.width = w; tiny.height = h; const t = tiny.getContext('2d'); t.font = tfont(px / blocky); t.fillStyle = '#fff'; t.fillText(s, x / blocky, px / blocky); c.imageSmoothingEnabled = false; c.drawImage(tiny, 0, 0, w, h, 0, y - px, w * blocky, h * blocky); }

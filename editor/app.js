@@ -11,6 +11,8 @@ import * as B from './broll.js';
 import * as J from './join.js';
 import * as Mo from './motion.js';
 import * as Fx from './fx.js';
+import { GROUPS, SOUNDS } from './sounds.js';
+import * as Find from './find.js';
 import * as K from './stock.js';
 const rights = f => f.site ? K.rights(f) : B.rights(f), pageOf = f => f.page || B.page(f.id);
 import { caption, title, verse, roll, cover, TITLE, measure, LOOK, FONTS, face, setType, loadType } from './draw.js';
@@ -96,8 +98,11 @@ const lampAt = (src, f) => { if (!S.glow || S.look?.style === 'off' || !clip.vid
 // when somebody talks, in the finished video
 const musicLevel = () => level(S.music.vol || 6) * (S.silent ? 3 : 1); // with nobody talking, the music is the sound
 const talkNow = () => S.silent ? [] : P.flatMap(p => { const o = []; for (let i = p.i0; i < p.i1; i++) { const w = S.words[i]; if (!w || w.cut) continue; const a = p.o + Math.max(0, w.a - p.s), b = p.o + w.b - p.s; if (o.length && a - o.at(-1)[1] < .3) o.at(-1)[1] = b; else o.push([a, b]); } return o; });
-const zoomsOn = () => !!S.zoom, fxOn = () => !!S.fx, fxNow = () => fxOn() ? Fx.moments({ title: S.title, verses: R, rolls: clip.video ? Q : [], zoom: Z }) : [];
+const zoomsOn = () => !!S.zoom, fxOn = () => !!S.fx, fxAll = () => Fx.moments({ title: S.title, verses: R, rolls: Q, zoom: Z, mine: S.sfx, end: length(P), talk: talkNow(), srcAt, outAt }), fxNow = () => fxOn() ? fxAll() : [];
+// a sound he put in stays with the words it was put on, also when something before it is cut
+const srcAt = t => { const p = P[seekP(Math.min(Math.max(0, Math.floor(t * FPS + 1e-6)), Math.max(0, Math.round(length(P) * FPS) - 1)))]; return p ? p.s + t - p.o : 0; }, outAt = s => { for (const p of P) if (s >= p.s - .02 && s < p.s + p.n / FPS) return Math.max(p.o, p.o + s - p.s); const n = P.find(p => p.s >= s && p.s - s < 2); return n ? n.o : null; };
 async function getShakes(X) { shakes = new Map(); cams.clear(); for (const id of ['', ...(S.adds || []).map(a => a.id)]) { const k = await X.store('readonly', s => s.get(shakeKey(id))).catch(() => null); if (k) shakes.set(id, k); } }
+async function getSounds(X) { for (const [k, v] of Object.entries(S.sfx?.own || {})) try { const b = await X.store('readonly', s => s.get('sound ' + k)); if (b) Fx.setOwn(k, b, v.name); } catch { } }
 async function getAdds(X) { // open them again. One that is gone from the phone leaves the edit, the rest stays
   for (const x of parts.values()) URL.revokeObjectURL(x.url); parts.clear(); S.lost = 0;
   for (const a of [...(S.adds || [])]) try { const k = await X.store('readonly', s => s.get(a.key)), f = k?.all ? new File([k.all], k.name || 'clip', { type: k.type }) : k, c = await X.openClip(f); if (!clip.video) c.video = null; parts.set(a.id, { file: f, url: URL.createObjectURL(f), clip: c }); } catch (e) { console.warn('an added clip is gone', e?.message); J.takeOut(S, a.id); S.lost++; }
@@ -138,7 +143,7 @@ async function begin(f, made) {
     }
     S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } };
     if (older) undo.push(JSON.stringify({ ...older, v: 6, type: older.type || typeOf(LOOKS.bold), look: older.look || S.look }));
-    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; if (fresh === 2) { S.zoom = setup.zoom ?? true; S.fx = setup.fx ?? true; S.glow = setup.glow ?? true; S.unframed = setup.frame === false; } S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
+    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; if (fresh === 2) { S.zoom = setup.zoom ?? true; S.fx = setup.fx ?? true; if (setup.fxVol != null) S.sfx = { ...S.sfx, vol: setup.fxVol }; S.glow = setup.glow ?? true; S.unframed = setup.frame === false; } S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); await getSounds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
     if (!S.seen || S.light?.v !== 2) { keep(); await look(X, sig); if (fresh) choose(S); } else if (fresh && !clip.video) choose(S); show1();
     let lostShot = 0; if (made?.more && fresh === 2 && !S.deaf) for (const [i, g] of made.more.entries()) try { await joinShot(X, sig, g, i + 2, made.more.length + 1); } catch (e) { if (e?.name === 'AbortError') throw e; lostShot++; console.warn('a shot stayed out', g.name, e?.message); }
     if (lostShot) S.shotOut = lostShot;
@@ -201,7 +206,7 @@ function openEdit(quiet) {
   try { painter ||= makeGrader($('pic')); } catch (e) { console.warn(e.message); } $('stage').classList.toggle('plain', !painter);
   for (const v of V) { v.onseeked = v.onloadeddata = () => { if (!playing) paint(); }; v.onloadedmetadata = () => { if (v.want && Math.abs(v.currentTime - v.want) > .05) v.currentTime = v.want; }; }
   for (const v of V) { let again = 0; v.onerror = () => { if (v.src && !saving && again++ < 4) setTimeout(() => { if (saving) return; v.src = v.dataset.u; v.load(); if (!playing) { ready = -1; go(at); } }, 300 * again); }; } // a phone short on video readers can refuse the second one at first
-  if (!quiet) show('edit'); return loadType(S.type).then(() => { change(); go(0); });
+  if (!quiet) show('edit'); return loadType(S.type).then(() => { change(); go(0); if (fxOn()) Fx.ready(fxNow()).catch(() => {}); });
 }
 // ---------- what was fixed by itself ----------
 // One list for everything the editor did without being asked. Each line is a switch, so any fix can be taken back and put on again.
@@ -224,7 +229,7 @@ function fixes() {
   if (S.frame && clip.video) add('frame', 1, (S.frame.go || S.frame.go == null ? 'Kept you in the middle' : '') + (S.frame.calm ? S.frame.go ? ' and steadied the picture' : 'Steadied the picture' : ''), !S.unframed, () => { S.unframed = !S.unframed; remember({ frame: !S.unframed }); const f = S.frame, to = y => S.unframed ? y / f.z + f.y : (y - f.y) * f.z; if (S.room) S.room = +Math.max(.01, to(S.room)).toFixed(3); if (S.middle > LOOK.middle + .001 || !S.unframed) S.middle = +Math.max(LOOK.middle, Math.min(.82, to(S.middle - .11) + .11)).toFixed(3); });
   if (clip.video && S.path?.length) add('zoom', Z.length, 'Zooms in on you now and then', zoomsOn(), () => { S.zoom = !S.zoom; remember({ zoom: S.zoom }); });
   if (clip.video && S.look.style !== 'off' && S.path?.length && lampBest() > .03) add('glow', 1, 'A soft light on your face', !!S.glow, () => { S.glow = !S.glow; remember({ glow: S.glow }); });
-  add('fx', 1, 'Soft sound effects', fxOn(), () => { S.fx = !S.fx; remember({ fx: S.fx }); });
+  add('fx', 1, 'Sound effects', fxOn(), () => { S.fx = !S.fx; remember({ fx: S.fx }); });
   return out;
 }
 $('fixes').onclick = () => {
@@ -322,8 +327,10 @@ function loop() {
 // ---------- background music: off until he turns it on ----------
 let demo; const quiet = () => { if (demo) { demo.pause(); if (demo.src.startsWith('blob:')) URL.revokeObjectURL(demo.src); demo = null; } const b = $('hearMine'); if (b?.textContent === 'Stop') b.textContent = 'Hear my first lines'; };
 let actx, tune, ownSong, tuneAt = 0; const songNow = () => { const m = S?.music; return m?.on ? m.id === 'own' ? ownSong ? 'own' : null : m.id || pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title) : null; };
-let bits = []; function playFx() { if (!fxOn() || !playing) return; try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); for (const m of fxNow()) { const d = m.t - at; if (d < -.05) continue; const D = Fx.sound(m.k), b = actx.createBuffer(2, D[0].length, 48000), s = actx.createBufferSource(); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); s.buffer = b; s.connect(actx.destination); s.start(actx.currentTime + Math.max(0, d)); bits.push(s); } } catch (e) { console.warn('no effects', e?.message); } }
-function hush() { for (const b of bits) try { b.stop(); } catch { } bits = []; if (tune) { try { tune.stop(); } catch { } tune = null; } }
+let bits = [], fxAt = 0; async function playFx() {
+  if (!fxOn() || !playing) return; const me = ++fxAt, list = fxNow().filter(m => m.t > at - 30); try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const all = await Fx.ready(list); if (me !== fxAt || !playing) return;
+    for (const m of all) { const d = m.t - at, n = m.X[0].length; if (d + n / 48000 < .02) continue; const b = actx.createBuffer(2, n, 48000), s = actx.createBufferSource(), g = actx.createGain(); b.copyToChannel(m.X[0], 0); b.copyToChannel(m.X[1], 1); s.buffer = b; g.gain.value = m.g ?? 1; s.connect(g).connect(actx.destination); s.start(actx.currentTime + Math.max(0, d), Math.max(0, -d)); bits.push(s); } } catch (e) { console.warn('no effects', e?.message); } }
+function hush() { fxAt++; for (const b of bits) try { b.stop(); } catch { } bits = []; if (tune) { try { tune.stop(); } catch { } tune = null; } }
 async function playTune() {
   hush(); const id = songNow(); if (!id || !playing) return; const me = ++tuneAt, n = Math.round(length(P) * 48000);
   try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const D = await bed(id, n, ownSong); if (me !== tuneAt || !playing) return;
@@ -651,7 +658,7 @@ function scriptSheet(inEdit) {
   }, 'go'));
 }
 $('script').onclick = () => scriptSheet(true);
-$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), ...(pacing() ? [btn('Pacing', paceSheet, 'full tool')] : []), go1('My script', 'script'), go1('Add a clip', 'addBtn'), go1('Music', 'music'), go1('Verses', 'verses'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
+$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), ...(pacing() ? [btn('Pacing', paceSheet, 'full tool')] : []), go1('My script', 'script'), go1('Add a clip', 'addBtn'), btn('Sound effects', () => soundsSheet(), 'full tool'), go1('Music', 'music'), go1('Verses', 'verses'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
 // ---------- pacing: how much quiet stays between his lines ----------
 const pacing = () => !S.silent && S.words.length > 1, paceName = v => v < 10 ? 'Tight' : v < 25 ? 'Quick' : v < 55 ? 'Natural' : v < 80 ? 'Roomy' : 'Slow', speedName = v => v < 80 ? 'Slow' : v < 95 ? 'A little slower' : v <= 105 ? 'Normal' : v <= 120 ? 'A little faster' : 'Fast';
 function slider(id, name, say, lo, hi, v, set) { // the words on the label follow his finger
@@ -664,6 +671,46 @@ function paceSheet() {
   const move = slider('space', voice ? 'Space between sentences' : 'Space between your lines', paceName, 0, 100, S.space ?? 0, v => { stopPlay(); const here = P[k]?.i0; edit(() => { S.space = v; }); remember(voice ? { voiceSpace: v } : { space: v }); const p = P.find(p => here >= p.i0 && here < p.i1); if (p) go(p.o); tell(); });
   tell(); sheet(head('Pacing'), ...move, el('p', '', voice ? 'Slide right for more room after each sentence and comma.' : 'Slide right when your words sound too close together. It gives back the quiet you left when you were talking. New videos start with this too.'), hear, long,
     ...(voice ? [btn('Change the voice or its speed', addVoice, 'full'), el('p', '', 'That reads your script again, so changes you made in this edit start over.')] : []), btn('Done', () => { clearTimeout(paceStop); stopPlay(); shut(); }, 'go'));
+}
+// ---------- sound effects: what plays where, and putting in his own ----------
+const loudName = v => v < 20 ? 'Very soft' : v < 42 ? 'Soft' : v <= 58 ? 'Normal' : v < 80 ? 'Loud' : 'Very loud'; let fxStop = 0, one = null;
+function hearOne(k) { one?.stop?.(); one = null; const me = {}; one = me; try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); } catch { return; } Fx.load(k).then(v => { if (one !== me) return; const n = Math.min(v.D[0].length, 48000 * 6), b = actx.createBuffer(2, n, 48000), s = actx.createBufferSource(), g = actx.createGain(); b.copyToChannel(v.D[0].subarray(0, n), 0); b.copyToChannel(v.D[1].subarray(0, n), 1); s.buffer = b; g.gain.value = v.g * 1.4; s.connect(g).connect(actx.destination); s.start(); one = s; }).catch(e => console.warn('no sound', e?.message)); }
+const quietOne = () => { try { one?.stop?.(); } catch { } one = null; }, sfx = f => { S.sfx = { ...S.sfx }; f(S.sfx); }, endFx = () => { clearTimeout(fxStop); quietOne(); stopPlay(); };
+function hearAt(t, len = 5) { clearTimeout(fxStop); quietOne(); if (playing) { stopPlay(); return; } go(Math.max(0, t - 1.5)); $('play').click(); fxStop = setTimeout(stopPlay, len * 1000); }
+function soundsSheet() {
+  endFx(); const y = $('sheet').scrollTop, again = f => { edit(f); soundsSheet(); }, on = fxOn(), here = at, all = on ? fxAll() : [];
+  const sw = btn('Sound effects', () => again(() => { S.fx = !S.fx; remember({ fx: S.fx }); }), 'switch'); sw.id = 'fxOn'; sw.setAttribute('aria-pressed', on); sw.append(el('b', '', on ? 'On' : 'Off'));
+  if (!on) return sheet(head('Sound effects'), sw, el('p', '', 'Turn this on for soft sounds on your title, verses, B roll and zooms.'), btn('Done', shut, 'go'));
+  const list = el('div', 'songs'); for (const m of all) { const b = btn(m.off ? 'No sound' : m.name, () => pickSound(m), 'song'); if (m.off) b.classList.add('none'); b.append(el('span', '', `${clock(m.t)}  ${m.what}`)); list.append(b); }
+  const vol = slider('fxVol', 'How loud', loudName, 0, 100, S.sfx?.vol ?? 50, v => { edit(() => sfx(x => { x.vol = v; })); remember({ fxVol: v }); });
+  sheet(head('Sound effects'), sw, ...vol, el('p', '', all.length ? 'They play softer while you talk. Tap one to hear it, change it or take it out.' : 'Nothing to put a sound on yet. Add one yourself below.'), list, btn(`Add a sound at ${clock(here)}`, () => pickSound(null, here), 'full'), el('p', '', 'Move through your video first to add it somewhere else.'), btn('Done', () => { endFx(); shut(); }, 'go')); $('sheet').scrollTop = y;
+}
+let group = '';
+function pickSound(m, when) { // m: the spot that is there already. Without one, the first sound he taps goes in at "when"
+  endFx(); const y = $('sheet').scrollTop, k0 = m && !m.off ? m.k : null, find = key => fxAll().find(x => x.key === key), keepOn = key => { const x = find(key); if (x) pickSound(x); else soundsSheet(); };
+  const set = (k, about) => { let key = m?.key; edit(() => { S.fx = true; sfx(x => { if (about) x.own = { ...x.own, [k]: about }; if (!m) { const id = Date.now().toString(36); key = 'add ' + id; x.add = [...(x.add || []), { id, s: +srcAt(when).toFixed(3), k }]; } else if (m.add) x.add = x.add.map(a => a.id === m.add.id ? { ...a, k } : a); else { x.to = { ...x.to, [key]: k }; x.off = { ...x.off }; delete x.off[key]; } }); }); keepOn(key); hearOne(k); };
+  const mv = d => { edit(() => sfx(x => { x.add = x.add.map(a => a.id === m.add.id ? { ...a, s: +Math.max(0, a.s + d).toFixed(3) } : a); })); keepOn(m.key); }, long = d => { edit(() => sfx(x => { x.add = x.add.map(a => a.id === m.add.id ? { ...a, len: Math.max(2, Math.min(60, (a.len || 6) + d)) } : a); })); keepOn(m.key); };
+  const mine = Object.entries(S.sfx?.own || {}).map(([k]) => k), G = [...GROUPS, ...(mine.length ? [['Yours', mine]] : [])], sit = G.find(g => g[1].includes(k0))?.[0]; if (!G.some(g => g[0] === group)) group = sit || G[0][0];
+  const kinds = el('div', 'kinds'); for (const [g] of G) { const b = btn(g, () => { group = g; const t = $('sheet').scrollTop; m ? pickSound(m) : pickSound(null, when); $('sheet').scrollTop = t; }); b.setAttribute('aria-pressed', g === group); kinds.append(b); }
+  const grid = el('div', 'fonts'); for (const k of G.find(g => g[0] === group)[1]) { const b = btn(Fx.nameOf(k), () => k === k0 ? hearOne(k) : set(k)); b.setAttribute('aria-pressed', k === k0); grid.append(b); }
+  const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.id = 'fxFile'; f.accept = 'audio/*,.mp3,.m4a,.wav'; const note = el('p'); f.onchange = async () => { const x = f.files[0]; if (!x) return; try { await takeIn(x, x.name.replace(/\.\w+$/, '').slice(0, 40) || 'My sound', {}, set); } catch { note.textContent = 'That sound did not open. Pick an MP3, M4A or WAV file.'; } };
+  const own = m?.add, back = !own && m && (S.sfx?.to?.[m.key] || m.off);
+  sheet(head(m ? `${m.what} at ${clock(m.t)}` : `Add a sound at ${clock(when)}`), el('p', '', m ? m.off ? 'No sound here now. Tap one to put it in.' : `Now playing here: ${m.name}. Tap another one to change it.` : 'Tap a sound to hear it and put it in.'), ...(m && !m.off ? [btn('Hear it in my video', () => hearAt(m.t, own && Fx.isBed(m.k) ? 7 : 5), 'full')] : []),
+    ...(own ? [two(btn('A bit earlier', () => mv(-.15)), btn('A bit later', () => mv(.15))), ...(Fx.isBed(m.k) ? [two(btn('Shorter', () => long(-2)), btn('Longer', () => long(2)))] : [])] : []), kinds, grid, note,
+    ...(Find.OPEN ? [btn('Search more free sounds', () => findSound(set, () => m ? pickSound(m) : pickSound(null, when)), 'full')] : []), btn('Use a sound from my phone', () => f.click(), 'full'), f,
+    ...(own ? [btn('Take this sound out', () => { edit(() => sfx(x => { x.add = x.add.filter(a => a.id !== own.id); })); soundsSheet(); }, 'full')] : m && !m.off ? [btn('No sound here', () => { edit(() => sfx(x => { x.off = { ...x.off, [m.key]: 1 }; })); soundsSheet(); }, 'full')] : []), ...(back ? [btn('Back to the automatic one', () => { edit(() => sfx(x => { x.to = { ...x.to }; x.off = { ...x.off }; delete x.to[m.key]; delete x.off[m.key]; })); keepOn(m.key); }, 'full')] : []), btn('Back to all sounds', soundsSheet, 'go'));
+  if (m && m.key === pickSound.last) $('sheet').scrollTop = y; pickSound.last = m?.key;
+}
+async function takeIn(blob, name, about, set) { const k = 'own ' + Date.now().toString(36); Fx.setOwn(k, blob, name); await Fx.load(k); await (await E()).store('readwrite', s => s.put(blob, 'sound ' + k)); group = 'Yours'; set(k, { name, ...about }); }
+let asked = ''; function findSound(set, back) {
+  endFx(); const i = document.createElement('input'); i.type = 'text'; i.id = 'fxFind'; i.value = asked; i.placeholder = 'thunder, crowd, door'; i.setAttribute('aria-label', 'What sound are you looking for?'); i.enterKeyHint = 'search';
+  const note = el('p', '', 'These come from Freesound. The people who shared them kept no rights, so you can use them with no credit. You get about ten searches a day.'), list = el('div', 'songs'); let stop = new AbortController();
+  const open = new Map(), get = v => { if (!open.has(v.id)) open.set(v.id, Find.fetchSound(v).catch(e => { open.delete(v.id); throw e; })); return open.get(v.id); }; let last = '';
+  const run = async () => { asked = i.value.trim(); if (!asked) { i.focus(); return; } stop.abort(); stop = new AbortController(); const sg = stop.signal; list.replaceChildren(); note.textContent = 'Looking...'; i.blur(); let L; try { L = await Find.search(asked, sg); } catch (e) { if (e?.name !== 'AbortError') note.textContent = e.message; return; } if (sg.aborted) return;
+    note.textContent = L.length ? 'Tap a sound to hear it. Tap Use it to put it in.' : 'Nothing found. Try one plain word, in English.';
+    for (const v of L) { const row = el('div', 'found'), h = btn(v.name, async () => { if (last === v.id && one) { quietOne(); last = ''; return; } last = v.id; quietOne(); note.textContent = 'Opening the sound...'; try { const b = await get(v); if (last !== v.id) return; const k = 'try ' + v.id; Fx.setOwn(k, b, v.name); await Fx.load(k); note.textContent = 'Tap a sound to hear it. Tap Use it to put it in.'; if (last === v.id && list.isConnected) hearOne(k); } catch (e) { note.textContent = e.message; } }, 'song'); h.append(el('span', '', `${v.secs ? (v.secs < 1.5 ? 'About 1 second' : `About ${Math.round(v.secs)} seconds`) : 'A short sound'}${v.maker ? `, by ${v.maker}` : ''}`));
+      row.append(h, btn('Use it', async e => { const b = e.currentTarget; b.disabled = true; quietOne(); try { await takeIn(await get(v), v.name.slice(0, 40), { maker: v.maker, page: v.page }, set); } catch { note.textContent = 'That sound did not open. Try another one.'; b.disabled = false; } }, 'use')); list.append(row); } };
+  i.onkeydown = e => { if (e.key === 'Enter') run(); }; sheet(head('Search free sounds'), i, btn('Search', run, 'full go'), note, list, btn('Back', () => { stop.abort(); quietOne(); back(); }, 'full'));
 }
 function takeSheet(k) {
   stopPlay(); const t = S.takes[k], v = document.createElement('video'); v.playsInline = true; v.preload = 'auto'; v.id = 'takeVid'; let end = 0; const seek = t => { const s = srcOf(t); if (v.dataset.u !== s.url) v.dataset.u = v.src = s.url; v.currentTime = Math.max(0, t - s.at); };
@@ -771,7 +818,7 @@ $('save').onclick = async () => {
   pic.width = W / 2; pic.height = H / 2; pc.fillRect(0, 0, pic.width, pic.height); show1(pic.captureStream(10)); bar(0); say('Making your video', "Keep this screen open until it's done."); $('stop').textContent = 'Stop and change something'; show('work');
   for (const v of [...V, ...BV]) { v.removeAttribute('src'); delete v.dataset.id; v.load(); } // free the phone's video reader
   try {
-    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, fx: fxNow(), grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
+    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, fx: await Fx.ready(fxNow()), grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
     ready4(); if (window.Phone) toGallery(finished, $('doneNote'), $('doneNote').textContent);
   } catch (e) { if (e?.name === 'AbortError') show('edit'); else trouble(e); }
   $('stop').textContent = 'Stop';
