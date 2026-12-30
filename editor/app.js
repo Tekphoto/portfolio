@@ -10,7 +10,6 @@ import { makeGrader, readLight, decide, parseCube, signature, differ } from './g
 import * as B from './broll.js';
 import * as J from './join.js';
 import * as Mo from './motion.js';
-import * as Fx from './fx.js';
 import * as K from './stock.js';
 const rights = f => f.site ? K.rights(f) : B.rights(f), pageOf = f => f.page || B.page(f.id);
 import { caption, title, verse, roll, cover, TITLE, measure, LOOK, FONTS, face, setType, loadType } from './draw.js';
@@ -96,7 +95,7 @@ const lampAt = (src, f) => { if (!S.glow || S.look?.style === 'off' || !clip.vid
 // when somebody talks, in the finished video
 const musicLevel = () => level(S.music.vol || 6) * (S.silent ? 3 : 1); // with nobody talking, the music is the sound
 const talkNow = () => S.silent ? [] : P.flatMap(p => { const o = []; for (let i = p.i0; i < p.i1; i++) { const w = S.words[i]; if (!w || w.cut) continue; const a = p.o + Math.max(0, w.a - p.s), b = p.o + w.b - p.s; if (o.length && a - o.at(-1)[1] < .3) o.at(-1)[1] = b; else o.push([a, b]); } return o; });
-const zoomsOn = () => !!S.zoom, fxOn = () => !!S.fx, fxNow = () => fxOn() ? Fx.moments({ title: S.title, verses: R, rolls: clip.video ? Q : [], zoom: Z }) : [];
+const zoomsOn = () => !!S.zoom;
 async function getShakes(X) { shakes = new Map(); cams.clear(); for (const id of ['', ...(S.adds || []).map(a => a.id)]) { const k = await X.store('readonly', s => s.get(shakeKey(id))).catch(() => null); if (k) shakes.set(id, k); } }
 async function getAdds(X) { // open them again. One that is gone from the phone leaves the edit, the rest stays
   for (const x of parts.values()) URL.revokeObjectURL(x.url); parts.clear(); S.lost = 0;
@@ -138,7 +137,7 @@ async function begin(f, made) {
     }
     S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } };
     if (older) undo.push(JSON.stringify({ ...older, v: 6, type: older.type || typeOf(LOOKS.bold), look: older.look || S.look }));
-    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; if (fresh === 2) { S.zoom = setup.zoom ?? true; S.fx = setup.fx ?? true; S.glow = setup.glow ?? true; S.unframed = setup.frame === false; } S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
+    LS.del('heard ' + f.size); S.look ||= { style: setup.style, cam: 'auto', much: { ...setup.much } }; S.type ||= typeOf(fresh === 2 && !older ? setup : LOOKS.bold); S.voice ??= true; if (fresh === 2) { S.zoom = setup.zoom ?? true; S.glow = setup.glow ?? true; S.unframed = setup.frame === false; } S.music ||= { on: !!setup.music, vol: 6 }; if (S.music.id === 'own') ownSong ||= await X.store('readonly', s => s.get('song')).catch(() => null) || null; S.title ||= parseScript(S.script || '').title || (S.script && S.script === LS.get('script') && LS.get('title')) || ''; await getAdds(X); if (!clip.video) { S.seen ||= []; S.light ||= { v: 2, auto: { gain: [1, 1, 1] } }; S.look.flip ??= false; }
     if (!S.seen || S.light?.v !== 2) { keep(); await look(X, sig); if (fresh) choose(S); } else if (fresh && !clip.video) choose(S); show1();
     let lostShot = 0; if (made?.more && fresh === 2 && !S.deaf) for (const [i, g] of made.more.entries()) try { await joinShot(X, sig, g, i + 2, made.more.length + 1); } catch (e) { if (e?.name === 'AbortError') throw e; lostShot++; console.warn('a shot stayed out', g.name, e?.message); }
     if (lostShot) S.shotOut = lostShot;
@@ -224,7 +223,6 @@ function fixes() {
   if (S.frame && clip.video) add('frame', 1, (S.frame.go || S.frame.go == null ? 'Kept you in the middle' : '') + (S.frame.calm ? S.frame.go ? ' and steadied the picture' : 'Steadied the picture' : ''), !S.unframed, () => { S.unframed = !S.unframed; remember({ frame: !S.unframed }); const f = S.frame, to = y => S.unframed ? y / f.z + f.y : (y - f.y) * f.z; if (S.room) S.room = +Math.max(.01, to(S.room)).toFixed(3); if (S.middle > LOOK.middle + .001 || !S.unframed) S.middle = +Math.max(LOOK.middle, Math.min(.82, to(S.middle - .11) + .11)).toFixed(3); });
   if (clip.video && S.path?.length) add('zoom', Z.length, 'Zooms in on you now and then', zoomsOn(), () => { S.zoom = !S.zoom; remember({ zoom: S.zoom }); });
   if (clip.video && S.look.style !== 'off' && S.path?.length && lampBest() > .03) add('glow', 1, 'A soft light on your face', !!S.glow, () => { S.glow = !S.glow; remember({ glow: S.glow }); });
-  add('fx', 1, 'Soft sound effects', fxOn(), () => { S.fx = !S.fx; remember({ fx: S.fx }); });
   return out;
 }
 $('fixes').onclick = () => {
@@ -322,8 +320,7 @@ function loop() {
 // ---------- background music: off until he turns it on ----------
 let demo; const quiet = () => { if (demo) { demo.pause(); if (demo.src.startsWith('blob:')) URL.revokeObjectURL(demo.src); demo = null; } const b = $('hearMine'); if (b?.textContent === 'Stop') b.textContent = 'Hear my first lines'; };
 let actx, tune, ownSong, tuneAt = 0; const songNow = () => { const m = S?.music; return m?.on ? m.id === 'own' ? ownSong ? 'own' : null : m.id || pickSong(S.words.filter(w => !w.cut).map(wordOf).join(' '), S.title) : null; };
-let bits = []; function playFx() { if (!fxOn() || !playing) return; try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); for (const m of fxNow()) { const d = m.t - at; if (d < -.05) continue; const D = Fx.sound(m.k), b = actx.createBuffer(2, D[0].length, 48000), s = actx.createBufferSource(); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); s.buffer = b; s.connect(actx.destination); s.start(actx.currentTime + Math.max(0, d)); bits.push(s); } } catch (e) { console.warn('no effects', e?.message); } }
-function hush() { for (const b of bits) try { b.stop(); } catch { } bits = []; if (tune) { try { tune.stop(); } catch { } tune = null; } }
+function hush() { if (tune) { try { tune.stop(); } catch { } tune = null; } }
 async function playTune() {
   hush(); const id = songNow(); if (!id || !playing) return; const me = ++tuneAt, n = Math.round(length(P) * 48000);
   try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const D = await bed(id, n, ownSong); if (me !== tuneAt || !playing) return;
@@ -336,7 +333,7 @@ let woken; function wakePlayers() {
 }
 $('play').onclick = () => {
   if (playing) return stopPlay(); if (!P.length) return; wakePlayers(); playing = true; $('play').classList.add('going'); $('play').setAttribute('aria-label', 'Pause');
-  if (at >= length(P) - .05) at = 0; go(at); playTune(); playFx(); requestAnimationFrame(loop);
+  if (at >= length(P) - .05) at = 0; go(at); playTune(); requestAnimationFrame(loop);
 };
 $('seek').oninput = e => { stopPlay(); go(e.target.value / 1000 * length(P)); };
 // copied at preview size first, to be safe: some Safari versions have trouble coloring straight from a playing video
@@ -771,7 +768,7 @@ $('save').onclick = async () => {
   pic.width = W / 2; pic.height = H / 2; pc.fillRect(0, 0, pic.width, pic.height); show1(pic.captureStream(10)); bar(0); say('Making your video', "Keep this screen open until it's done."); $('stop').textContent = 'Stop and change something'; show('work');
   for (const v of [...V, ...BV]) { v.removeAttribute('src'); delete v.dataset.id; v.load(); } // free the phone's video reader
   try {
-    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, fx: fxNow(), grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
+    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
     ready4(); if (window.Phone) toGallery(finished, $('doneNote'), $('doneNote').textContent);
   } catch (e) { if (e?.name === 'AbortError') show('edit'); else trouble(e); }
   $('stop').textContent = 'Stop';

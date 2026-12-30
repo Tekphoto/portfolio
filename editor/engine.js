@@ -5,7 +5,6 @@ import { caption, title, verse, cover, roll, setType, loadType } from './draw.js
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
 import { under } from './music.js';
-import { mixIn } from './fx.js';
 import { SMALL, grey, slide, calm, size, SHAKY, spotIn } from './motion.js';
 import { askAgain, smallWords, lostWords } from './script.js';
 
@@ -161,7 +160,7 @@ export async function save(clip, P, pages, opt, tick, signal) {
     const sinks = new Map(C.map(c => [c, c.audio && new M.AudioSampleSink(c.audio)])), sink = anySound;
     const sound = async () => {
       if (!sink && !bed) return; const send = async (X, n) => { for (let a = 0; a < n; a += 48000) { const m = Math.min(48000, n - a), d = new Float32Array(m * 2); d.set(X[0].subarray(a, a + m)); d.set(X[1].subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); } };
-      const fx = opt.fx?.length ? opt.fx : null, raw = (bed || fx) && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
+      const raw = bed && !(opt.voice && sink) ? [new Float32Array(frames * 1600), new Float32Array(frames * 1600)] : null;
       const voice = opt.voice && sink ? new Float32Array(frames * 1600) : null;
       if (sink) for (const p of P) {
         signal.throwIfAborted(); const c = inPart(C, p.s), sk = sinks.get(c), from = p.s - c.at, upto = p.e - c.at; let n = p.n * 48000 / FPS; const L = [new Float32Array(n), new Float32Array(n)]; let run = [], at = 0, len = 0, rate = 0;
@@ -180,10 +179,10 @@ export async function save(clip, P, pages, opt, tick, signal) {
           for (const p of P) { const l = loud[C.indexOf(inPart(C, p.s))], g = l > -60 ? 10 ** (Math.max(-15, Math.min(15, base - l)) / 20) : 1; if (Math.abs(g - 1) > .02) for (let i = p.f * 1600, e = (p.f + p.n) * 1600; i < e; i++) voice[i] *= g; }
         }
         await cleanVoice(voice, () => signal.throwIfAborted());
-        if (bed || fx) { const X = [voice, Float32Array.from(voice)]; if (bed) under(X, bed, opt.music.gain, opt.music.duck); if (fx) mixIn(X, fx); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
+        if (bed) { const X = [voice, Float32Array.from(voice)]; under(X, bed, opt.music.gain, opt.music.duck); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
       }
       // without the voice cleanup the music follows how loud he really is
-      if (raw) { const l = sink && !opt.silent ? lufs(raw[0]) : -19; const g = sink && !opt.silent ? Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20)) : 1; if (bed) under(raw, bed, opt.music.gain * g, opt.music.duck); if (fx) mixIn(raw, fx, g); await send(raw, raw[0].length); }
+      if (raw) { const l = sink && !opt.silent ? lufs(raw[0]) : -19; const g = sink && !opt.silent ? Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20)) : 1; under(raw, bed, opt.music.gain * g, opt.music.duck); await send(raw, raw[0].length); }
       as.close();
     };
     const picture = async () => {
