@@ -80,7 +80,7 @@ export async function hear(m, pcm) {
       const t = m.toks[b] || '';
       if (t.startsWith('▁') || !cur || (/[.?!,]$/.test(cur.w) && /^[a-z]/i.test(t))) { cur = { w: '', s: f * FRAME, e: 0, p: 0, n: 0 }; words.push(cur); }
       cur.w += t.replace('▁', ''); cur.p += bv; cur.n++; if (!/^[.,?!]+$/.test(t)) cur.e = f * FRAME + FRAME;
-    } else if (b === prev && b !== V - 1 && cur) cur.e = f * FRAME + FRAME;
+    } else if (b === prev && b !== V - 1 && cur && !/^[.,?!]+$/.test(m.toks[b] || '')) cur.e = f * FRAME + FRAME;
     prev = b;
   }
   lp.dispose?.();

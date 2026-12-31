@@ -1,10 +1,10 @@
 // Opens a clip, hears it, and saves the finished mp4. Everything happens on the phone.
 import * as M from './lib/mediabunny.min.mjs';
-import { R, FPS, loudness, level, chunks, snap, whole, brand, spell, length, relisten, recheck } from './plan.js';
+import { R, FPS, loudness, level, chunks, snap, whole, shut, brand, spell, length, relisten, recheck } from './plan.js';
 import { caption, title, verse, cover, roll, setType, loadType } from './draw.js';
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
-import { under } from './music.js';
+import { under, followVoice } from './music.js';
 import { SMALL, grey, slide, calm, size, SHAKY, spotIn } from './motion.js';
 import { askAgain, smallWords, lostWords } from './script.js';
 
@@ -49,6 +49,17 @@ export function resample(x, from, to, n = Math.round(x.length * to / from)) {
   return o;
 }
 
+// How loud the voice in a clip really is, from up to half a minute of the parts that stay. The preview plays the clip as it was filmed, so its music has to know.
+export async function voiceLoud(clip, spans) {
+  if (!clip.audio) return -19; const sk = new M.AudioSampleSink(clip.audio), got = []; let len = 0, rate = 48000;
+  for (const [a, b] of spans) { for await (const s of sk.samples(a, b)) { rate = s.sampleRate; const [m] = planes(s, true); got.push(m); len += m.length; s.close(); if (len > rate * 30) break; } if (len > rate * 30) break; }
+  const x = new Float32Array(len); let o = 0; for (const m of got) { x.set(m, o); o += m.length; } return len > rate * .4 ? lufs(x) : -19;
+}
+// How loud each fiftieth of a second is in a few seconds of a clip
+export async function loudLine(clip, a, b) {
+  const n = Math.max(1, Math.round((b - a) * 50)), s = new Float64Array(n), c = new Float64Array(n); if (clip.audio) for await (const x of new M.AudioSampleSink(clip.audio).samples(Math.max(0, a), b)) { const [m] = planes(x, true), r = x.sampleRate; for (let i = 0; i < m.length; i++) { const k = Math.floor((x.timestamp + i / r - a) * 50); if (k >= 0 && k < n) { s[k] += m[i] * m[i]; c[k]++; } } x.close(); }
+  return Array.from(s, (v, i) => 10 * Math.log10(v / (c[i] || 1) + 1e-10));
+}
 export async function hearSound(clip, tick) {
   const pcm = new Float32Array(Math.ceil(clip.dur * R) + R); if (!clip.audio) return pcm.subarray(0, 0);
   let buf = [], len = 0, at = null, rate = 0, end = 0;
@@ -119,7 +130,7 @@ export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted
   return spell(brand(lostWords(smallWords(snap(fix, db, dur), lines, voiced), lines, sound), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), ...(w.i ? { i: +w.i.toFixed(2) } : {}), ...(w.o ? { o: +w.o.toFixed(2) } : {}), p: +w.p.toFixed(2), ...loudOf(w) }));
 }
 
-export function heal(words, pcm, dur) { const db = loudness(pcm); return whole(words, db, dur, level(db)); }
+export function heal(words, pcm, dur, only) { const db = loudness(pcm), th = level(db), n = shut(words, db, th); return only ? n : whole(words, db, dur, th); }
 // For a phone the listening part does not fit on: every stretch of voice counts as one word without a name, so the pauses can still be cut.
 export function bySound(pcm) {
   const db = loudness(pcm), th = level(db), out = []; let a = -1, q = 0;
@@ -182,7 +193,7 @@ export async function save(clip, P, pages, opt, tick, signal) {
         if (bed) { const X = [voice, Float32Array.from(voice)]; under(X, bed, opt.music.gain, opt.music.duck); await send(X, voice.length); } else for (let a = 0; a < voice.length; a += 48000) { const m = Math.min(48000, voice.length - a), d = new Float32Array(m * 2); d.set(voice.subarray(a, a + m)); d.set(voice.subarray(a, a + m), m); const s = new M.AudioSample({ data: d, format: 'f32-planar', numberOfChannels: 2, sampleRate: 48000, timestamp: a / 48000 }); await as.add(s); s.close(); }
       }
       // without the voice cleanup the music follows how loud he really is
-      if (raw) { const l = sink && !opt.silent ? lufs(raw[0]) : -19; const g = sink && !opt.silent ? Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20)) : 1; under(raw, bed, opt.music.gain * g, opt.music.duck); await send(raw, raw[0].length); }
+      if (raw) { const l = sink && !opt.silent ? lufs(raw[0]) : -19; const g = sink && !opt.silent ? followVoice(l) : 1; under(raw, bed, opt.music.gain * g, opt.music.duck); await send(raw, raw[0].length); }
       as.close();
     };
     const picture = async () => {

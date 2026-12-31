@@ -22,11 +22,11 @@ export function only(S, add) {
 }
 // Put the words in a new order, or leave some out. Everything that points at a word follows it.
 export function arrange(S, order) {
-  const W = S.words, n = W.length, to = new Map(order.map((o, k) => [o, k])), keep = {};
+  const W = S.words, n = W.length, to = new Map(order.map((o, k) => [o, k])), keep = {}, snip = {}; for (const x of Object.keys(S.snip || {})) if (to.has(+x)) snip[to.get(+x)] = 1;
   for (const x of Object.keys(S.keep || {})) { const i = +x; if (i === n) { if (to.get(n - 1) === order.length - 1) keep[order.length] = 1; } else if (to.has(i) && (i ? to.get(i - 1) === to.get(i) - 1 : to.get(0) === 0)) keep[to.get(i)] = 1; }
   // a stretch of words stays one stretch: if something was put inside it, it ends there
   const span = (a, b) => { let s = -1, e = -1; for (let i = a; i <= b; i++) { const k = to.get(i); if (k == null) continue; if (s < 0) s = e = k; else if (k === e + 1) e = k; else break; } return s < 0 ? null : [s, e]; };
-  S.words = order.map(o => W[o]); S.keep = keep;
+  S.words = order.map(o => W[o]); S.keep = keep; if (S.snip) S.snip = snip;
   S.takes = (S.takes || []).map(t => { const opts = t.opts.map(o => o.filter(i => to.has(i)).map(i => to.get(i))), one = opts[t.pick], left = opts.filter(o => o.length); return one.length && left.length > 1 ? { ...t, opts: left, pick: left.indexOf(one), rough: left.length === opts.length ? t.rough : undefined, eyes: left.length === opts.length ? t.eyes : undefined } : null; }).filter(Boolean).sort((a, b) => a.opts[a.pick][0] - b.opts[b.pick][0]);
   if (S.broll) S.broll = { ...S.broll, items: S.broll.items.map(v => { const r = span(v.i0, v.i1); return r && { ...v, i0: r[0], i1: r[1] }; }).filter(Boolean).sort((a, b) => a.i0 - b.i0) };
   if (S.vs?.add) S.vs = { ...S.vs, add: S.vs.add.map(v => { const r = span(v.s, v.e); return r && { ...v, s: r[0], e: r[1] }; }).filter(Boolean) };

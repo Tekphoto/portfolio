@@ -1,5 +1,5 @@
 // Background music. The songs were written for this app, and the ones marked sung use recordings of real singers, whose license asks for a credit line. Each file is a body that loops, then an ending.
-import { lufs } from './voice.js';
+import { lufs, biquad, co } from './voice.js';
 const SR = 48000;
 // To add a song: put its mp3 in music/ and add a line here. body is where the loop ends, total is where the last chord dies away, both in seconds.
 export const SONGS = [
@@ -74,10 +74,27 @@ export function fit(x, song, n) {
   }
   return out;
 }
+// Gets a song ready to sit under a voice. Every song comes out equally loud, its loud parts are held down so a big chorus can't climb over him,
+// and it gives up a little right where speech is clearest.
+const EVEN = -20, OVER = 1.5;
+export function tame(D) {
+  const n = D[0].length, H = 4800, K = Math.ceil(n / H), P = new Float64Array(K), dip = co('peak', 2200, -4, .7);
+  for (const d of D) { biquad(d, dip); const y = biquad(biquad(Float32Array.from(d), [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, .73248077421585]), [1, -2, 1, -1.99004745483398, .99007225036621]); for (let i = 0; i < n; i++) P[i / H | 0] += y[i] * y[i] / H; }
+  const L = p => -.691 + 10 * Math.log10(p + 1e-12), avg = a => a.reduce((s, v) => s + v, 0) / (a.length || 1), all = [...P].filter(p => L(p) > -70); if (!all.length) return D;
+  const gate = L(avg(all)) - 10, g = 10 ** (Math.min(24, EVEN - L(avg(all.filter(p => L(p) > gate)))) / 20);
+  // how loud each second and a half is, and how far it has to come down
+  const down = Float64Array.from(P, (_, k) => { let s = 0, c = 0; for (let j = Math.max(0, k - 7); j <= Math.min(K - 1, k + 7); j++) { s += P[j]; c++; } return Math.max(0, L(s / c * g * g) - EVEN - OVER); });
+  const soft = Float64Array.from(down, (_, k) => { let s = 0, c = 0; for (let j = Math.max(0, k - 5); j <= Math.min(K - 1, k + 5); j++) { s += down[j]; c++; } return g * 10 ** (-s / c / 20); });
+  for (const d of D) for (let i = 0; i < n; i++) { const q = i / H - .5, a = Math.max(0, Math.floor(q)), b = Math.min(K - 1, a + 1), k = Math.max(0, Math.min(1, q - a)); d[i] *= soft[a] + (soft[b] - soft[a]) * k; }
+  return D;
+}
 let last = null;
-export async function bed(id, n, own) { const key = id + n + (own?.name || '') + (own?.size || ''); if (last?.key === key) return last.D; const x = await open(id, own); last = { key, D: fit(x, SONGS.find(s => s.id === id), n) }; return last.D; }
-// 1 to 10. Five sits well under a voice.
-export const level = v => 10 ** ((-8 + (v - 5) * 2.2) / 20);
+// talking: the song goes under a voice. Without one the music is the sound, and stays as it was made.
+export async function bed(id, n, own, talking) { const key = id + n + (own?.name || '') + (own?.size || '') + !!talking; if (last?.key === key) return last.D; const x = await open(id, own), D = fit(x, SONGS.find(s => s.id === id), n); last = { key, D: talking ? tame(D) : D }; return last.D; }
+// 1 to 10. Under a voice, six sits 18 below it while he talks, and even ten stays below it. With nobody talking the same number is louder.
+export const level = (v, talking) => 10 ** (((talking ? -13.4 : -8) + (v - 5) * 2.2) / 20);
+// How much the music has to follow a voice that was not evened out: l is how loud that voice really is.
+export const followVoice = l => Math.min(2, 10 ** ((Math.max(-45, l) + 19) / 20));
 // The music steps back while he talks and comes up again in the gaps. talk is a list of [from, to] in the finished video.
 // Only a real gap counts, and it eases both ways, so it never pumps between words. The preview and the saved video follow this same line of [time, how loud].
 const LOW = .72, HIGH = 1.55, GAP = 1.1, DOWN = .35, UP = .7;

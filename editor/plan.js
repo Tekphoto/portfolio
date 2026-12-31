@@ -91,8 +91,20 @@ export function snap(words, db, dur) {
     if (!quiet && next - w.e > .6) b = dip(w.e + .2, w.e + .36); // a mumble with no words in it: let the word end, and leave the rest to be cut
     w.a = Math.max(0, a); w.b = Math.min(dur, Math.max(w.a + .06, b - quiet * .01));
   });
-  whole(words, db, dur, th);
+  shut(words, db, th); whole(words, db, dur, th);
   return words;
+}
+// Nobody is quiet for a third of a second in the middle of a word. So a word ends where the voice stops, and the quiet after it is a pause, to be cut.
+const STILL = 35;
+export function shut(words, db, th) {
+  const lo = pct(db, .1), soft = lo + Math.max(3.5, (th - lo) * .5); let n = 0;
+  for (const w of words) {
+    if (w.hum || w.b - w.a < STILL / 100 + .05) continue; const A = Math.round(w.a * 100), B = Math.round(w.b * 100), run = []; let r = null;
+    for (let t = A; t < B; t++) if ((db[t] ?? -99) > soft) { if (r && t - r[1] <= STILL) r[1] = t; else run.push(r = [t, t, 0]); r[2]++; }
+    if (!run.length) { if (w.b - w.a > 1.2) { w.b = w.a + .8; n++; } continue; }
+    const v = run.find(r => r[2] >= 6) || run.reduce((a, b) => b[2] > a[2] ? b : a); if (B - v[1] - 1 > STILL) { w.b = +((v[1] + 1) / 100).toFixed(3); delete w.o; n++; } if (v[0] - A > STILL) { w.a = +(v[0] / 100).toFixed(3); delete w.i; n++; }
+  }
+  return n;
 }
 // Never cut into a word. Some letters hold the breath for a moment, like the X in Mexico, and that tiny silence looks like a pause.
 // So any voice left over right beside a word goes back to that word, and the soft start or end of a word gets room of its own (i before it, o after it).
@@ -136,7 +148,7 @@ export function pieces(s, dur) {
   let cur = null, last = -1;
   W.forEach((w, i) => {
     const add = addOf(s, w.a), p = M.prev[i]; if (w.cut || (!add && (w.b <= t0 || w.a >= t1))) return;
-    const joined = cur && last === i - 1 && p === i - 1 && (s.keep[i] || !cutsGap(s, W[p], w.a - W[p].b));
+    const joined = cur && last === i - 1 && p === i - 1 && (s.keep[i] || !(s.snip?.[i] ? w.a - W[p].b > .02 : cutsGap(s, W[p], w.a - W[p].b)));
     if (joined) { cur.e = w.b; cur.i1 = i + 1; }
     else {
       const from = p >= 0 ? W[p].b : add?.at || 0;
@@ -151,7 +163,7 @@ export function pieces(s, dur) {
   });
   // more room between two lines: the quiet he really left there comes back, first after the line, then before the next one
   if (s.space != null) for (let k = 1; k < out.length; k++) {
-    const p = out[k - 1], q = out[k], z = W[p.i1 - 1], w = W[q.i0], want = quietAfter(s, z), x = M.next[p.i1 - 1], v = M.prev[q.i0]; if (s.keep[q.i0]) continue;
+    const p = out[k - 1], q = out[k], z = W[p.i1 - 1], w = W[q.i0], want = quietAfter(s, z), x = M.next[p.i1 - 1], v = M.prev[q.i0]; if (s.keep[q.i0] || s.snip?.[q.i0]) continue;
     const far = (x >= 0 ? W[x].a - (W[x].cut ? .01 + (W[x].i || 0) : .01) : p.end), near = v >= 0 ? W[v].b + (W[v].cut ? W[v].o || 0 : 0) : q.lo, back = w.a - q.s, front = p.e - z.b; if (front + back >= want) continue;
     const e = Math.max(p.e, Math.min(far, z.b + Math.max(front, want * .62))), a = Math.min(q.s, Math.max(near, w.a - Math.max(back, want - (e - z.b)))); p.e = Math.max(e, Math.min(far, z.b + want - (w.a - a))); q.s = a;
     if (x === q.i0 && q.s < p.e) q.s = p.e;

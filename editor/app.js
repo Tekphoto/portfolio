@@ -2,8 +2,8 @@ import { lines, pieces, pages, length, FPS, spell, stamps, recheck, cutsGap, qui
 import { openBible, findVerses, scriptRefs, readRef, say as refText } from './bible.js';
 import { findTakes, applyTakes, use } from './takes.js';
 const applyScript = (S, lines, known) => { J.inOrder(S, () => matchIt(S, lines, known)); J.tidy(S); }, findRepeats = S => J.inOrder(S, () => applyTakes(S, findTakes(S.words, known)));
-import { parseScript, applyScript as matchIt, namesIn, periodOf } from './script.js';
-import { SONGS, KINDS, CREDIT, pickSong, bed, level, duck, follow } from './music.js';
+import { parseScript, applyScript as matchIt, strays, namesIn, periodOf } from './script.js';
+import { SONGS, KINDS, CREDIT, pickSong, bed, level, duck, follow, followVoice } from './music.js';
 import { moments, pickBest, guests } from './eyes.js';
 import { headline } from './headline.js';
 import { makeGrader, readLight, decide, parseCube, signature, differ } from './grade.js';
@@ -93,7 +93,9 @@ const camOf = a => { const id = a?.id || '', got = cams.get(id); if (got) return
 const viewAt = (src, t) => { if (!clip.video) return null; const a = addAt(src), c = camOf(a); return Mo.view({ frame: frameOf(a), see: c.see, shake: c.shake, zoom: Z }, src - c.at, t); };
 const lampAt = (src, f) => { if (!S.glow || S.look?.style === 'off' || !clip.video) return null; const a = addAt(src), c = camOf(a), l = (a ? a.light : S.light)?.[S.look?.cam || 'auto'], d = l?.scenes?.reduce((x, s) => src - c.at >= s.from ? s : x, l.scenes[0]) || l; return Mo.lamp(c.see, f, src - c.at, d?.lamp); };
 // when somebody talks, in the finished video
-const musicLevel = () => level(S.music.vol || 6) * (S.silent ? 3 : 1); // with nobody talking, the music is the sound
+const talks = () => !S.silent && talkNow().length > 0, musicLevel = () => level(S.music.vol || 6, talks()) * (S.silent ? 3 : 1); // with nobody talking, the music is the sound
+// how loud his voice is in each clip, measured once. The saved video evens the voice out, the preview plays it as filmed
+const louds = new WeakMap(); function loudOf(a) { const c = a ? parts.get(a.id)?.clip : clip; if (!c) return -19; if (!louds.has(c)) louds.set(c, (async () => { const at = a ? a.at : 0, sp = P.filter(p => (addAt(p.s)?.id || 0) === (a?.id || 0)).map(p => [p.s - at, p.e - at]); return (await E()).voiceLoud(c, sp); })().catch(e => { console.warn('voice loudness', e?.message); louds.delete(c); return -19; })); return louds.get(c); }
 const talkNow = () => S.silent ? [] : P.flatMap(p => { const o = []; for (let i = p.i0; i < p.i1; i++) { const w = S.words[i]; if (!w || w.cut) continue; const a = p.o + Math.max(0, w.a - p.s), b = p.o + w.b - p.s; if (o.length && a - o.at(-1)[1] < .3) o.at(-1)[1] = b; else o.push([a, b]); } return o; });
 const zoomsOn = () => !!S.zoom;
 async function getShakes(X) { shakes = new Map(); cams.clear(); for (const id of ['', ...(S.adds || []).map(a => a.id)]) { const k = await X.store('readonly', s => s.get(shakeKey(id))).catch(() => null); if (k) shakes.set(id, k); } }
@@ -107,11 +109,13 @@ async function begin(f, made) {
   file = f; S = clip = null; stopper = new AbortController(); const sig = stopper.signal; busy = true; awake(true);
   bar(0); say('Opening your video', "Keep this screen open until it's done."); show('work');
   try {
-    const X = await E(); let fresh = 0, redo = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); if (made && !made.more) show1(); else if (clip.video) { const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5); } else { $('workTitle').textContent = 'Opening your recording'; show1(); }
+    const X = await E(); let fresh = 0, redo = '', mended = 0, undo0 = ''; known = await X.knownWords(); if (LS.get('script')) learn(LS.get('script')); clip = await X.openClip(f); sig.throwIfAborted(); if (made && !made.more) show1(); else if (clip.video) { const u = URL.createObjectURL(f); show1(u); setTimeout(() => URL.revokeObjectURL(u), 9e5); } else { $('workTitle').textContent = 'Opening your recording'; show1(); }
     const old = made?.words || made?.guess ? null : await kept(f), older = old?.words && !(old.v >= 4) ? old : null;
     if (old?.words && !older) { S = old; if (!S.takes) fresh = 1; else if (!(S.v >= 6)) { redo = JSON.stringify({ ...S, v: 6 }); S.words = await recheck(S.words, clip.dur, async () => [], known); S.v = 6; S.again = 1; } }
-    if (old?.words && !older) try { if (S.ear !== 2 && clip.audio && !S.deaf && !S.made && !S.silent) { // an edit from before: give clipped words their missing bits back
-      say('Checking the edges of your words'); X.heal(S.words.filter(w => !S.adds?.length || w.a < S.adds[0].at - 1e-6), await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); }), clip.dur); S.ear = 2;
+    if (old?.words && !older) try { if (!(S.ear >= 2) && clip.audio && !S.deaf && !S.made && !S.silent) { // an edit from before: give clipped words their missing bits back
+      say('Checking the edges of your words'); X.heal(S.words.filter(w => !S.adds?.length || w.a < S.adds[0].at - 1e-6), await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); }), clip.dur); S.ear = 3;
+    } else if (S.ear === 2 && clip.audio && !S.deaf && !S.made && !S.silent) { // a pause that hid inside a word is a pause again
+      const was = JSON.stringify(S); say('Looking for long pauses'); mended = X.heal(S.words.filter(w => !S.adds?.length || w.a < S.adds[0].at - 1e-6), await X.hearSound(clip, p => { sig.throwIfAborted(); bar(p); }), clip.dur, true); S.ear = 3; if (S.script) mended += strays(S.words, parseScript(S.script).lines).length; if (mended) undo0 = was;
     } } catch (e) { if (e?.name === 'AbortError') throw e; console.warn('word edges stay', e?.message); }
     else if (made?.words) { autoBtn(true); S = { v: 6, words: made.words, keep: {}, trim: [0, clip.dur], captions: true, middle: .64, takes: [], made: 1, silent: 1, voice: false, script: LS.get('script') }; fresh = 2; }
     else {
@@ -122,12 +126,12 @@ async function begin(f, made) {
       if (LENT && IOS) LS.set('ears ' + f.size, tries + 1);
       if (!deaf) try { words = await X.listen(clip, pcm, (k, p) => { sig.throwIfAborted(); say(k === 'download' ? 'Downloading the speech part. Only this once.' : 'Listening for pauses and retakes'); bar(p); }, heard, h => LS.set('heard ' + f.size, JSON.stringify(h)), names(), parseScript(older?.script || LS.get('script')).lines); } catch (e) { LS.del('ears ' + f.size); if (!LENT || !IOS || e?.name === 'AbortError' || /fetch|network|download/i.test(e?.message)) throw e; console.warn('no listening', e?.message); X.stopWorker(); deaf = true; }
       LS.del('ears ' + f.size); if (deaf) words = X.bySound(pcm);
-      S = { v: 6, ear: 2, space: made?.guess ? setup.voiceSpace ?? 45 : setup.space ?? 30, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
+      S = { v: 6, ear: 3, space: made?.guess ? setup.voiceSpace ?? 45 : setup.space ?? 30, words, keep: {}, trim: [0, clip.dur], captions: !deaf, middle: LOOK.middle, ...(deaf && { deaf: 1, takes: [] }), ...(made && !made.more && { made: 1 }) }; fresh = 2;
       if (made?.guess && deaf) { S.words = made.guess; S.captions = true; delete S.deaf; S.silent = 0; }
       if (older) { for (const k of ['trim', 'captions', 'look', 'voice', 'title', 'type']) if (older[k] != null && older[k] !== '') S[k] = older[k]; S.again = 1; }
     }
     bible = await openBible().catch(e => { console.warn('no verses', e?.message); return null; }); sig.throwIfAborted();
-    undo = []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh && !S.deaf && !S.silent && !(made?.guess && S.words === made.guess)) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < (made?.more ? 1 : sc.length / 4)) { S.words = JSON.parse(raw); delete S.match; delete S.script; findRepeats(S); } } else findRepeats(S); }
+    undo = undo0 ? [undo0.replace('"ear":2', '"ear":3')] : []; if (fresh === 1) undo.push(JSON.stringify({ ...S, takes: [] })); if (fresh && !S.deaf && !S.silent && !(made?.guess && S.words === made.guess)) { const sc = parseScript(older?.script || LS.get('script')).lines; if (fresh === 2 && sc.length && S.words.length) { const raw = JSON.stringify(S.words); S.script = older?.script || LS.get('script'); applyScript(S, sc, known); if (S.match.said < (made?.more ? 1 : sc.length / 4)) { S.words = JSON.parse(raw); delete S.match; delete S.script; findRepeats(S); } } else findRepeats(S); }
     if (made?.guess && !made.more) { for (const w of S.words) { delete w.cut; delete w.auto; delete w.off; } S.takes = []; } // the free voice reads every line once and never slips, so nothing it says is cut
     const typed = LS.get('script') || '', mine = parseScript(typed).lines;
     if (!fresh && !S.deaf && !S.made && (redo || (mine.length && typed !== S.script))) { // an edit from before: go over it with today's rules, and with a script he added since. Undo brings the old one back.
@@ -152,7 +156,7 @@ const choose = (S, L = S.script ? parseScript(S.script).lines : []) => { guests(
 const flipAt = a => a ? a.flip ?? !!S.look?.flip : !!S.look?.flip;
 // Each look has its own strength, from 0, the plain fixed color, to 1, the whole look. A new video starts with the strength he used last.
 const KIND = { standard: 0, warm: 1, moody: 2, soft: 3 }, muchOf = l => l.much?.[l.style] ?? 1;
-const gradeNow = t => { const a = addAt(t), flip = flipAt(a), l = S.look || {}, all = (a ? a.light : S.light)?.[l.cam || 'auto'] || { gain: [1, 1, 1] }, d = all.scenes?.reduce((x, s) => t - (a?.at || 0) >= s.from ? s : x, all.scenes[0]) || all; return l.style === 'off' ? { flip, film: 0 } : { ...d, film: KIND[l.style] ?? 1, much: muchOf(l), flip, lut: d.log ? lutNow : null }; };
+const gradeNow = t => { const a = addAt(t), flip = flipAt(a), l = S.look || {}, all = (a ? a.light : S.light)?.[l.cam || 'auto'] || { gain: [1, 1, 1] }, d = all.scenes?.reduce((x, s) => t - (a?.at || 0) >= s.from ? s : x, all.scenes[0]) || all; const mine = { expo: (l.expo || 0) / 50, con: (l.con || 0) / 50 }; return l.style === 'off' ? { flip, film: 0, ...mine } : { ...d, ...mine, film: KIND[l.style] ?? 1, much: muchOf(l), flip, lut: d.log ? lutNow : null }; };
 // It reads one clip at a time: C is the file, T the words that are in it. For the first clip T is the edit itself.
 async function look(X, sig, C = clip, T = S) {
   const S = T, main = T === globalS(), clip = C, near = main ? J.only(S, null) : S;
@@ -323,8 +327,8 @@ let actx, tune, ownSong, tuneAt = 0; const songNow = () => { const m = S?.music;
 function hush() { if (tune) { try { tune.stop(); } catch { } tune = null; } }
 async function playTune() {
   hush(); const id = songNow(); if (!id || !playing) return; const me = ++tuneAt, n = Math.round(length(P) * 48000);
-  try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const D = await bed(id, n, ownSong); if (me !== tuneAt || !playing) return;
-    const b = actx.createBuffer(2, n, 48000); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); const s = actx.createBufferSource(), g = actx.createGain(); s.buffer = b; const line = follow(duck(talkNow(), length(P))), loud = musicLevel(), t0 = Math.min(at, length(P)), left = length(P) - t0; g.gain.value = loud * line(t0); if (left > .1) g.gain.setValueCurveAtTime(Float32Array.from({ length: Math.max(2, Math.ceil(left * 20)) }, (_, i, ) => loud * line(t0 + i / 20)), actx.currentTime, Math.max(2, Math.ceil(left * 20)) / 20); s.connect(g).connect(actx.destination); s.start(0, t0); tune = s; } catch (e) { console.warn('no music', e?.message); }
+  try { actx ||= new AudioContext({ sampleRate: 48000 }); actx.resume(); const T = talks(), D = await bed(id, n, ownSong, T), near = T ? await Promise.all(P.map(async p => [p.o, followVoice(await loudOf(addAt(p.s)))])) : [[0, 1]], voiceAt = t => { let g = near[0][1]; for (const [o, v] of near) if (o <= t) g = v; else break; return g; }; if (me !== tuneAt || !playing) return;
+    const b = actx.createBuffer(2, n, 48000); b.copyToChannel(D[0], 0); b.copyToChannel(D[1], 1); const s = actx.createBufferSource(), g = actx.createGain(); s.buffer = b; const ride = follow(duck(talkNow(), length(P))), line = t => ride(t) * voiceAt(t), loud = musicLevel(), t0 = Math.min(at, length(P)), left = length(P) - t0; g.gain.value = loud * line(t0); if (left > .1) g.gain.setValueCurveAtTime(Float32Array.from({ length: Math.max(2, Math.ceil(left * 20)) }, (_, i, ) => loud * line(t0 + i / 20)), actx.currentTime, Math.max(2, Math.ceil(left * 20)) / 20); s.connect(g).connect(actx.destination); s.start(0, t0); tune = s; } catch (e) { console.warn('no music', e?.message); }
 }
 function stopPlay() { playing = false; tuneAt++; hush(); for (const v of [...V, ...BV]) v.pause(); $('play').classList.remove('going'); $('play').setAttribute('aria-label', 'Play'); }
 let woken; function wakePlayers() {
@@ -648,8 +652,37 @@ function scriptSheet(inEdit) {
   }, 'go'));
 }
 $('script').onclick = () => scriptSheet(true);
-$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), ...(pacing() ? [btn('Pacing', paceSheet, 'full tool')] : []), go1('My script', 'script'), go1('Add a clip', 'addBtn'), go1('Music', 'music'), go1('Verses', 'verses'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
+$('moreTools').onclick = () => { stopPlay(); const go1 = (t, id) => btn(t, () => { shut(); $(id).click(); }, 'full tool'); sheet(head('More'), ...(pacing() ? [btn('Pacing', paceSheet, 'full tool')] : []), go1('My script', 'script'), go1('Add a clip', 'addBtn'), go1('Music', 'music'), go1('Verses', 'verses'), btn('Cut a pause', cutSheet, 'full tool'), go1('Trim the ends', 'ends'), btn('Done', shut, 'go')); };
 // ---------- pacing: how much quiet stays between his lines ----------
+// ---------- cutting a pause by hand ----------
+// Takes x to y of the finished video out. Words in it go, a word that reaches into it ends or starts there, and what is left between them is a pause he cut.
+function snip(x, y) {
+  const hit = P.filter(p => p.o < y - .005 && p.o + p.n / FPS > x + .005); S.snip ||= {};
+  for (const p of hit) {
+    const a = p.s + Math.max(0, x - p.o), b = p.s + Math.min(p.n / FPS, y - p.o);
+    for (let i = p.i0; i < p.i1; i++) {
+      const w = S.words[i]; if (w.cut || w.b <= a + .01 || w.a >= b - .01) continue; const l = a - w.a, r = w.b - b;
+      if (l < .05 && r < .05) { w.cut = 1; delete w.auto; } else if (l >= r) { w.b = +a.toFixed(3); delete w.o; } else { w.a = +b.toFixed(3); delete w.i; }
+    }
+    for (let i = p.i0; i <= Math.min(p.i1, S.words.length - 1); i++) { const w = S.words[i]; if (w.a >= b - .06 && !w.cut) { S.snip[i] = 1; delete S.keep[i]; break; } }
+    for (const i of [p.i0, p.i1]) if (S.keep[i]) delete S.keep[i];
+  }
+}
+async function cutSheet() {
+  stopPlay(); if (!P.length) return; const here = at, total = length(P), T0 = Math.max(0, here - 4), T1 = Math.min(total, here + 4), line = new Float64Array(Math.max(1, Math.round((T1 - T0) * 50))).fill(-100);
+  const c = document.createElement('canvas'), note = el('p', '', 'Listening to this spot'); c.id = 'wave'; c.width = 720; c.height = 192; let x = here, y = here;
+  const close = btn('Close', shut), cut = btn('Cut it out', () => { shut(); edit(() => snip(x, y)); go(Math.max(0, x - 1.5)); $('play').click(); clearTimeout(paceStop); paceStop = setTimeout(stopPlay, 4500); }, 'go'); cut.disabled = true; const spot = el('div'); sheet(head('Cut a pause'), c, note, spot, two(close, cut));
+  try {
+    const X = await E(); for (const p of P) { const a = Math.max(T0, p.o), b = Math.min(T1, p.o + p.n / FPS); if (b <= a) continue; const s = srcOf(p.s), cl = addAt(p.s) ? parts.get(addAt(p.s).id)?.clip : clip; if (!cl) continue; (await X.loudLine(cl, p.s + a - p.o - s.at, p.s + b - p.o - s.at)).forEach((v, i) => { const q = Math.round((a - T0) * 50) + i; if (q < line.length) line[q] = v; }); }
+  } catch (e) { console.warn('no sound line', e?.message); }
+  if (!c.isConnected) return; const sorted = [...line].sort((a, b) => a - b), lo = sorted[sorted.length * .08 | 0], hi = sorted[sorted.length * .95 | 0], th = lo + Math.max(5, .35 * (hi - lo)); // the longest quiet spot close to where he stopped
+  let best = null; for (let i = 0; i < line.length;) { if (line[i] > th) { i++; continue; } let j = i, soft = 0, e = i; while (j < line.length && soft < 4) { if (line[j] > th) soft++; else { soft = 0; e = j; } j++; } const a = T0 + i / 50, b = T0 + (e + 1) / 50, far = here < a ? a - here : here > b ? here - b : 0, v = b - a - far * .6; if (b - a >= .25 && (!best || v > best.v)) best = { a, b, v }; i = e + 1; }
+  x = best ? best.a + Math.min(.08, (best.b - best.a) / 6) : Math.max(T0, here - .4); y = best ? best.b - Math.min(.06, (best.b - best.a) / 6) : Math.min(T1, here + .4);
+  const draw = () => { const g = c.getContext('2d'), n = line.length, w = c.width / n; g.clearRect(0, 0, c.width, c.height); const X0 = (x - T0) / (T1 - T0) * c.width, X1 = (y - T0) / (T1 - T0) * c.width; g.fillStyle = '#f7ef1f'; g.globalAlpha = .28; g.fillRect(X0, 0, X1 - X0, c.height); g.globalAlpha = 1; for (let i = 0; i < n; i++) { const h = Math.max(4, Math.min(1, (line[i] - lo) / Math.max(12, hi - lo)) * (c.height - 24)), q = T0 + (i + .5) / 50; g.fillStyle = q >= x && q <= y ? '#f7ef1f' : '#fff'; g.fillRect(i * w, (c.height - h) / 2, Math.max(1, w - 1), h); } const sec = y - x; note.textContent = `The yellow part goes: ${sec < .95 ? 'less than a second' : sec < 1.5 ? 'about 1 second' : `about ${Math.round(sec)} seconds`}. Undo brings it back.`; cut.disabled = sec < .08; };
+  const grip = (id, name, get, set) => { const lab = el('label', '', name), r = document.createElement('input'); r.type = 'range'; r.min = 0; r.max = 1000; r.id = lab.htmlFor = id; r.value = (get() - T0) / (T1 - T0) * 1000; r.oninput = () => { set(T0 + r.value / 1000 * (T1 - T0)); draw(); }; return [lab, r]; };
+  spot.append(...grip('cutFrom', 'Start of the cut', () => x, v => { x = Math.min(v, y - .02); }), ...grip('cutTo', 'End of the cut', () => y, v => { y = Math.max(v, x + .02); })); draw();
+}
+$('cutBtn').onclick = cutSheet;
 const pacing = () => !S.silent && S.words.length > 1, paceName = v => v < 10 ? 'Tight' : v < 25 ? 'Quick' : v < 55 ? 'Natural' : v < 80 ? 'Roomy' : 'Slow', speedName = v => v < 80 ? 'Slow' : v < 95 ? 'A little slower' : v <= 105 ? 'Normal' : v <= 120 ? 'A little faster' : 'Fast';
 function slider(id, name, say, lo, hi, v, set) { // the words on the label follow his finger
   const lab = el('label', '', `${name}: ${say(v)}`), r = document.createElement('input'); r.type = 'range'; r.min = lo; r.max = hi; r.step = 1; r.id = lab.htmlFor = id; r.value = v; r.oninput = () => { lab.textContent = `${name}: ${say(+r.value)}`; r.setAttribute('aria-valuetext', say(+r.value)); }; r.onchange = () => { r.oninput(); set(+r.value); }; r.setAttribute('aria-valuetext', say(v)); return [lab, r];
@@ -730,10 +763,12 @@ $('lookBtn').onclick = () => {
   const rng = document.createElement('input'), much = el('label', '', ''), tellMuch = () => { much.textContent = `How strong: ${Math.round(muchOf(l) * 100)}`; }; rng.type = 'range'; rng.min = 0; rng.max = 100; rng.step = 1; rng.id = much.htmlFor = 'much'; rng.value = Math.round(muchOf(l) * 100); tellMuch(); let from = null;
   rng.oninput = () => { from ??= { ...l.much }; l.much = { ...l.much, [l.style]: rng.value / 100 }; tellMuch(); paint(); show2(); };
   rng.onchange = () => { const now = { ...l.much }; l.much = from || l.much; from = null; edit(() => { S.look.much = now; }); remember({ much: { ...setup.much, [l.style]: now[l.style] } }); paint(); show2(); };
+  const dial = (key, name) => { let was = null; const say = v => v > 0 ? '+' + v : String(v), [lab, r] = slider(key, name, say, -50, 50, l[key] || 0, v => { l[key] = was ?? l[key]; was = null; edit(() => { S.look[key] = v; }); paint(); show2(); zero.hidden = !(l.expo || l.con); }), move = r.oninput; r.oninput = () => { was ??= l[key] || 0; l[key] = +r.value; move(); paint(); show2(); }; return [lab, r]; };
+  const zero = btn('Set both back to 0', () => again(() => { S.look.expo = S.look.con = 0; }), 'full'); zero.hidden = !(l.expo || l.con);
   const three = el('div', 'looks'); for (const [v, t] of [['standard', 'Standard'], ['warm', 'Warm'], ['soft', 'Soft'], ['moody', 'Moody'], ['off', 'Off']]) { const b = btn(t, () => again(() => { l.style = v; remember({ style: v }); })); b.setAttribute('aria-pressed', l.style === v); three.append(b); }
   const cam = el('p', '', l.cam === 'auto' ? `This looks like ${d.log ? 'flat log footage' : 'normal footage'}. Wrong? Tap the right one.` : `Treating this as ${l.cam === 'log' ? 'flat log footage' : 'normal footage'}.`), pickCam = v => () => again(() => { l.cam = v; });
   const f = document.createElement('input'); f.type = 'file'; f.hidden = true; f.accept = '*/*'; f.onchange = async () => { try { const t = await f.files[0].text(); parseCube(t); await (await E()).store('readwrite', s => s.put(t, 'lut')); lutNow = undefined; S.light = null; shut(); $('workNote').textContent = 'Reading the light again'; show('work'); const X = await E(); await look(X); for (const a of S.adds || []) { const T = { ...J.only(S, a), look: { flip: false } }; await look(X, undefined, parts.get(a.id).clip, T); a.light = T.light; } show('edit'); edit(() => { S.look.cam = 'log'; }); } catch (e) { show('edit'); $('lookBtn').click(); $('sheet').prepend(el('p', '', /cube/.test(e.message) ? e.message : 'That file did not open. Pick the .cube file.')); } };
-  sheet(head('Title, color and sound'), lab, i, el('label', '', 'Color'), ...(clip.video && painter ? [(() => { const d = el('div', 'see'); d.append(eye, three); return d; })()] : [three]), ...(clip.video && KIND[l.style] ? [much, rng] : []), ...(!clip.video ? [] : [sw(S.adds?.length ? 'Flip the clip that is showing' : 'Flip the picture', flipAt(addAt(P[k]?.s || 0)), turn)]), el('p', '', !clip.video ? 'Color does not change your B roll.' : l.sawHat === 2 ? 'The lettering in this clip was backwards, so I turned the picture around.' : l.sawHat === 1 ? 'The lettering in this clip reads the right way.' : "I couldn't read any lettering in this clip, so check it yourself."), sw('Clean up my voice', S.voice, () => { S.voice = !S.voice; }),
+  sheet(head('Title, color and sound'), lab, i, el('label', '', 'Color'), ...(clip.video && painter ? [(() => { const d = el('div', 'see'); d.append(eye, three); return d; })()] : [three]), ...(clip.video && KIND[l.style] ? [much, rng] : []), ...(clip.video && painter ? [...dial('expo', 'Exposure'), ...dial('con', 'Contrast'), zero] : []), ...(!clip.video ? [] : [sw(S.adds?.length ? 'Flip the clip that is showing' : 'Flip the picture', flipAt(addAt(P[k]?.s || 0)), turn)]), el('p', '', !clip.video ? 'Color does not change your B roll.' : l.sawHat === 2 ? 'The lettering in this clip was backwards, so I turned the picture around.' : l.sawHat === 1 ? 'The lettering in this clip reads the right way.' : "I couldn't read any lettering in this clip, so check it yourself."), sw('Clean up my voice', S.voice, () => { S.voice = !S.voice; }),
     el('p', '', 'You hear the cleaned voice in the saved video.'), ...(clip.video ? [cam, two(btn('Flat log', pickCam('log')), btn('Normal', pickCam('normal')))] : []), ...(d.log || l.cam === 'log' ? [btn(lutNow ? "Using your camera's LUT. Change it" : "Add my camera's LUT file", () => f.click(), 'full'), f, el('p')] : []), btn('Done', shut, 'go'));
 };
 function verseSheet(id, note) {
@@ -768,7 +803,7 @@ $('save').onclick = async () => {
   pic.width = W / 2; pic.height = H / 2; pc.fillRect(0, 0, pic.width, pic.height); show1(pic.captureStream(10)); bar(0); say('Making your video', "Keep this screen open until it's done."); $('stop').textContent = 'Stop and change something'; show('work');
   for (const v of [...V, ...BV]) { v.removeAttribute('src'); delete v.dataset.id; v.load(); } // free the phone's video reader
   try {
-    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
+    const X = await E(); finished = await X.save(joined(), P, G, { captions: S.captions, middle: S.middle, title: S.title, voice: S.voice, silent: S.silent, view: n => { const t = (n + .5) / FPS, p = P[seekP(n)]; return p ? viewAt(p.s + (n - p.f + .5) / FPS, t) : null; }, glow: S.glow ? (n, f) => { const p = P[seekP(n)]; return p ? lampAt(p.s + (n - p.f + .5) / FPS, f) : null; } : null, grade: S.adds?.length || S.light?.[S.look?.cam || 'auto']?.scenes ? gradeNow : gradeNow(0), type: S.type, rolls: Q.map(v => ({ ...v, blob: blobs.get(v.src).blob })), verses: R, verseMove: S.vs?.move, room: S.room, music: songNow() && { get: n => bed(songNow(), n, ownSong, talks()), gain: musicLevel(), duck: duck(talkNow(), length(P)) } }, (p, c) => { bar(p); pc.drawImage(c, 0, 0, pic.width, pic.height); }, stopper.signal);
     ready4(); if (window.Phone) toGallery(finished, $('doneNote'), $('doneNote').textContent);
   } catch (e) { if (e?.name === 'AbortError') show('edit'); else trouble(e); }
   $('stop').textContent = 'Stop';

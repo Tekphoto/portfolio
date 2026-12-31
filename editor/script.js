@@ -172,6 +172,16 @@ function trust(W, r, sub, X, known) {
 // talk about the filming itself, or to somebody next to him
 const SELF = /\b(how (do|would|should) (i|you) (say|pronounce|read)|pronounc\w*|whats next|what comes next|where (was|am) i|what (was|am) i (saying|doing)|hold on|hang on|one sec\w*|(this|the|my) (camera|mic|microphone|phone|battery|teleprompter|recording|script)|let me (fix|see|check|do|try|start|say|get|move|turn|read)|(i|im|am|is it|are we) (still )?(recording|filming)|i forgot|i messed|i cant (say|talk|speak|read)|im sorry|excuse me|be quiet|buddy|(its|it is) (so )?(hot|cold|loud)|that (was|sounded|sounds) (bad|wrong|weird|good|better)|next line)\b/;
 const flatN = l => l.reduce((n, x) => n + x.length, 0);
+// One or two words standing by themselves, with the script's own words right before and right after them, like a try he gave up on: "by ... and if you want".
+// No word of the script is missing there, so it isn't one he said wrong. Words he brought back himself stay.
+export function strays(W, lines, skip = new Set()) {
+  const on = W.map((w, i) => i).filter(i => !W[i].cut && !W[i].hum && norm(W[i].w)), r = matchScript(on.map(i => W[i]), lines), out = [];
+  for (let k = 1; k < on.length; k++) {
+    if (r.fit[k]) continue; let j = k; while (j < on.length && !r.fit[j]) j++; const c = j - k, p = k - 1; if (j >= on.length) break;
+    if (c <= 2 && r.fit[p] && r.pos[j] === r.pos[p] + 1 && W[on[k]].a - W[on[p]].b > .18 && W[on[j]].a - W[on[j - 1]].b > .25 && !on.slice(k, j).some(i => W[i].auto || W[i].mute || W[i].join || W[i].mine || skip.has(i))) out.push(...on.slice(k, j)); k = j;
+  }
+  for (const i of out) W[i].cut = W[i].auto = 1; return out;
+}
 // Script first, then the plain repeat finder for whatever is left.
 export function applyScript(S, lines, known) {
   const scenes = lines.scenes;
@@ -212,6 +222,7 @@ export function applyScript(S, lines, known) {
       const flows = c <= 16 && j - i0 < c + 2 && gap(i) <= .45 && (gap(j + 1) <= .6 || gap(i) <= .36) && !bad(i - 1) && !bad(j + 1) && !self;
       if (gone < c * .5 && !flows && !fills) for (let k = a; k < b; k++) W[live[k]].cut = W[live[k]].auto = 1; a = b; }
   }
+  if (m.said >= lines.length * .5 || (hit > 11 && hit > sub.length * .6)) strays(S.words, lines, fixed);
   const left = S.words.map((w, i) => i).filter(i => !S.words[i].cut), f = findTakes(left.map(i => S.words[i]), known), on = new Set(m.off);
   for (const i of [...f.asides, ...f.slips]) if (S.words[left[i]].off) S.words[left[i]].cut = S.words[left[i]].auto = 1;
   S.takes = m.takes.map(t => ({ opts: t.opts, pick: t.pick }));
