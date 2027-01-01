@@ -55,6 +55,8 @@ async function home() {
 $('resume').onclick = () => { show('edit'); go(Math.min(at, length(P))); };
 // The script and its title belong to the video they were used for. The next video starts without them, and they stay one tap away.
 const putAway = () => { const s = LS.get('script'); if (s) { LS.set('script0', s); LS.set('title0', LS.get('title') || ''); } for (const k of ['script', 'title', 'shots', 'usedBy']) LS.del(k); scriptLabel(); }, spent = () => LS.get('script') && LS.get('usedBy');
+// A script from before this was known: if a saved edit used it, it belongs to that video. Looked up once.
+try { const s = LS.get('script'); if (!LS.get('sorted') && s && !LS.get('usedBy')) for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^edit \d+$/.test(k) && JSON.parse(localStorage.getItem(k))?.script === s) { LS.set('usedBy', k.slice(5)); break; } } LS.set('sorted', '1'); } catch { }
 const scriptLabel = () => { const n = parseScript(LS.get('script')).lines.length; $('addScript').textContent = n ? 'Use my script' : 'Add my script'; };
 $('addScript').onclick = () => { LS.del('usedBy'); const n = parseScript(LS.get('script')).lines.length; n ? nextStep(n) : scriptSheet(false); };
 $('again').onclick = async e => { goBack = true; try { const l = JSON.parse(LS.get('last'));
