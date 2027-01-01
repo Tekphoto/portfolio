@@ -118,3 +118,4 @@ label.plain{display:grid;place-items:center;min-height:56px;border-radius:14px;f
 
 .gap.pic{display:flex;align-items:center;gap:12px}.gap.pic img{width:40px;height:71px;object-fit:cover;border-radius:8px;flex:none}.gap.pic span{flex:1}.gap.pic b{float:none;flex:none}
 .gap.takes span i{display:block;font-style:normal;color:var(--dim);font-size:15px;margin-top:2px}
+#sheet .joint{margin:4px 0;font-size:19px;line-height:1.4;color:var(--dim)}#sheet .joint b{color:#f7ef1f;font-weight:700}#sheet .ask{margin:18px 0 8px;color:#fff;font-size:17px}

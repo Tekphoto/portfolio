@@ -1,6 +1,6 @@
 // Opens a clip, hears it, and saves the finished mp4. Everything happens on the phone.
 import * as M from './lib/mediabunny.min.mjs';
-import { R, FPS, loudness, level, chunks, snap, whole, shut, brand, spell, length, relisten, recheck } from './plan.js';
+import { R, FPS, loudness, voice, level, chunks, snap, whole, shut, brand, spell, length, relisten, recheck } from './plan.js';
 import { caption, title, verse, cover, roll, setType, loadType } from './draw.js';
 import { makeGrader } from './grade.js';
 import { cleanVoice, lufs } from './voice.js';
@@ -127,9 +127,11 @@ export async function listen(clip, pcm, tick, heard = { k: 0, words: [] }, noted
   const th = level(db), voiced = (a, b) => { let n = 0; for (let t = Math.round(a * 100); t < b * 100; t++) if (db[t] > th) n++; return n / 100; };
   const sound = (a, b) => { let x = -1, y = 0, n = 0; for (let t = Math.round(a * 100); t < Math.min(db.length, b * 100); t++) if (db[t] > th) { if (x < 0) x = t; y = t + 1; n++; } return [n / 100, x / 100, y / 100]; };
   const loudOf = w => { let s = 0, n = 0; for (let t = Math.round(w.a * 100); t < w.b * 100; t++) if (db[t] > th - 12) { s += db[t]; n++; } return n ? { v: Math.round(s / n) } : {}; }; // how loud each word is, to tell when a take fades away
-  return spell(brand(lostWords(smallWords(snap(fix, db, dur), lines, voiced), lines, sound), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), ...(w.i ? { i: +w.i.toFixed(2) } : {}), ...(w.o ? { o: +w.o.toFixed(2) } : {}), p: +w.p.toFixed(2), ...loudOf(w) }));
+  const out = spell(brand(lostWords(smallWords(snap(fix, db, dur), lines, voiced), lines, sound), real), names, real).map(w => ({ ...(w.hum ? { hum: 1 } : {}), w: w.w, a: +w.a.toFixed(3), b: +w.b.toFixed(3), ...(w.i ? { i: +w.i.toFixed(2) } : {}), ...(w.o ? { o: +w.o.toFixed(2) } : {}), p: +w.p.toFixed(2), ...loudOf(w) }));
+  return Object.assign(out, { vox: voice(db) });
 }
 
+export const voxOf = pcm => voice(loudness(pcm));
 export function heal(words, pcm, dur, only) { const db = loudness(pcm), th = level(db), n = shut(words, db, th); return only ? n : whole(words, db, dur, th); }
 // For a phone the listening part does not fit on: every stretch of voice counts as one word without a name, so the pauses can still be cut.
 export function bySound(pcm) {

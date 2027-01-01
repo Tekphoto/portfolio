@@ -230,6 +230,48 @@ export function applyScript(S, lines, known) {
   S.takes.sort((a, b) => a.opts[a.pick][0] - b.opts[b.pick][0]); S.match = { said: m.said, of: lines.length, missing: m.missing.map(k => lines[k].join(' ')) };
 }
 
+// The last look before anything is cut. The ear can miss a word he said, and take it for a mumble or for a word the script doesn't have.
+// So where a word of the script is missing between two words that fit, and there is voice in that very spot, the voice is that word: it stays and gets its name.
+// And a sound with no name that runs on from a word without a stop is the rest of that word, so a cut never lands in the middle of it.
+export function mend(S, lines, same1 = () => true) {
+  const W = S.words, V = S.vox; if (!V?.length || !W.length) return 0; let n = 0; const held = w => !w.cut && !w.hum, clean = w => { for (const k of ['cut', 'auto', 'off', 'hum', 'was', 'i', 'o']) delete w[k]; };
+  const X = (lines || []).flat(), K = W.map((w, i) => i).filter(i => held(W[i]) && norm(W[i].w));
+  if (X.length > 7 && K.length > 7) {
+    const r = matchScript(K.map(i => W[i]), lines), Y = X.map(norm);
+    const row = []; lines.forEach((l, k) => l.forEach(() => row.push(k))); const F = K.map((_, k) => k).filter(k => r.fit[k]);
+    for (let f = 1; f < F.length; f++) {
+      const k = F[f], l = K[F[f - 1]], p = r.pos[F[f - 1]], q = r.pos[k]; let z = K[k]; if (q <= p + 1 || !same1(W[l].a, W[z].a) || W[z].a <= W[l].b) continue;
+      // whole lines he never said can stand in between: then it is the end of the line he was on, or the start of the next one
+      let x0 = p + 1, x1 = q; if (q - p > 5) { let e = p + 1; while (e < q && row[e] === row[p]) e++; let c = q; while (c > p + 1 && row[c - 1] === row[q]) c--; if (e - p - 1 > 0 && e - p < 6) x1 = e; else if (q - c > 0 && q - c < 5) x0 = c; else continue; }
+      // words he put in himself stay where they are: look only at the sound before them
+      const own = []; for (let i = l + 1; i < z; i++) if (held(W[i]) && norm(W[i].w)) own.push(i); if (own.length) { if (own.length >= x1 - x0 && !(own[0] > l + 1 && W[l + 1].a - W[l].b < .05 && W[own[0]].a - W[own[0] - 1].b < .05 && W[own[0]].a - W[l + 1].a > .12)) continue; z = own[0]; }
+      const want = X.slice(x0, x1), need = want.reduce((s, w) => s + takes1(w), 0), E = []; for (let i = l + 1; i < z; i++) E.push(i);
+      // what he said again around this spot is another try, not the missing word
+      const near = new Set([...Y.slice(Math.max(0, p - 25), p + 1), ...Y.slice(q, q + 25)]), first = E[0], on1 = E.length && W[first].a - W[l].b < .05 && norm(W[first].w) !== Y[p] && norm(W[first].w) !== Y[q];
+      const other = i => !W[i].hum && norm(W[i].w) && !(i === first && on1) && near.has(norm(W[i].w)) && !want.some(w => norm(w) === norm(W[i].w));
+      let from = W[l].b, to = W[z].a, mid = E; const bad = E.filter(other); if (bad.length) { const a = bad[0], b = bad[bad.length - 1], front = E.filter(i => i < a), back = E.filter(i => i > b); if (front.length) { mid = front; to = W[a].a; } else if (back.length && back.every(i => W[i].hum || (W[i].p ?? 1) < .7)) { mid = back; from = W[b].b; } else continue; }
+      const R = V.map(([a, b, v]) => { const x = Math.max(a, from), y = Math.min(b, to); return [x, y, y > x ? v * (y - x) / (b - a) : 0]; }).filter(x => x[1] - x[0] > .02 && x[2] > .015); if (!R.length) continue;
+      // sounds close together are one stretch. The one that touches the word before it comes first, then the one right before the next word, then the longest
+      const G = []; for (const x of R) { const u = G[G.length - 1]; if (u && x[0] - u[1] < .3) { u[1] = x[1]; u[2] += x[2]; } else G.push([...x]); }
+      const spare = Math.max(0, W[l].b - W[l].a - takes1(W[l].w) * 1.7), glued = G[0][0] - from < .06 && from === W[l].b, fits = (u, more) => u[2] + more >= Math.max(.07, need * .45) && u[2] <= need * 4.5 + .5;
+      const all = [G[0][0], G[G.length - 1][1], G.reduce((s, u) => s + u[2], 0)], u = glued && fits(G[0], spare) ? G[0] : fits(all, 0) && all[1] - all[0] < need * 5 + .8 ? all : to - G[G.length - 1][1] < .15 && fits(G[G.length - 1], 0) ? G[G.length - 1] : G.filter(x => fits(x, 0)).sort((a, b) => b[2] - a[2])[0]; if (!u) continue;
+      const M = mid.filter(i => W[i].b > u[0] - .02 && W[i].a < u[1] + .02 && (W[i].cut || W[i].hum)); if (M.some(i => W[i].guest)) continue;
+      // he tapped his own cut: a word with a clear name, by itself, that is not the one the script wants, and apart from the words around it
+      if (M.length && M.every(i => !W[i].hum && !W[i].auto && !W[i].off) && M.length > want.length + 1) continue;
+      let a = u[0], b = u[1]; if (glued && u === G[0] && spare > .05) { W[l].b = +Math.max(W[l].a + .06, W[l].b - spare).toFixed(3); a = W[l].b; delete W[l].o; }
+      const text = want.join(' '); if (M.length) { const m = M[0]; clean(W[m]); Object.assign(W[m], { w: text, a: +a.toFixed(3), b: +b.toFixed(3), p: .6, got: 1 }); for (const i of M.slice(1)) { clean(W[i]); Object.assign(W[i], { w: '', a: W[m].a, b: W[m].b, join: -1 }); } for (const t of S.takes || []) t.opts = t.opts.map((o, y) => y === t.pick ? o : o.filter(i => !M.includes(i))); }
+      else { W[l].w += ' ' + text; W[l].b = +b.toFixed(3); delete W[l].o; } n++;
+    }
+    if (S.takes) S.takes = S.takes.filter(t => t.opts.every(o => o.length));
+  }
+  for (let i = 0; i < W.length; i++) {
+    const h = W[i]; if (!h.hum || h.b - h.a < .02) continue; const v = V.find(x => x[0] < h.b - .01 && x[1] > h.a + .01); if (!v) continue;
+    const l = W[i - 1], z = W[i + 1], on = l && held(l) && same1(l.a, h.a) && v[0] < l.b - .02 && h.a - l.b < .05, off = z && held(z) && same1(z.a, h.a) && z.a - h.b < .05, end = Math.min(v[1], h.b), u = off && V.find(x => x[0] < z.a - .02 && x[1] > z.a + .02);
+    if (on && end - h.a <= .6) { clean(h); Object.assign(h, { w: '', a: l.b, b: +end.toFixed(3), join: -1 }); delete l.o; n++; }
+    else if (u && z.a - Math.max(u[0], h.a) <= .4) { const a = Math.max(u[0], h.a); if (a - h.a < .05) { clean(h); Object.assign(h, { w: '', a: +a.toFixed(3), b: z.a, join: 1 }); } else { h.b = +a.toFixed(3); z.a = h.b; } delete z.i; n++; }
+  }
+  return n;
+}
 // Names in the script that no dictionary has, like a brand, with the capital words around them.
 export function namesIn(text, known) {
   const out = new Set(); if (!known) return [];

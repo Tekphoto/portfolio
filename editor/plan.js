@@ -94,6 +94,12 @@ export function snap(words, db, dur) {
   shut(words, db, th); whole(words, db, dur, th);
   return words;
 }
+// Where there is voice at all, as [from, to, seconds of real voice]. Kept with the edit, so no cut can land inside a word.
+export function voice(db) {
+  const th = level(db), lo = pct(db, .1), soft = lo + Math.max(3.5, (th - lo) * .5), out = []; let r = null, q = 0;
+  for (let t = 0; t <= db.length; t++) { if (t < db.length && db[t] > soft) { r ||= [t, t, 0]; r[1] = t + 1; if (db[t] > th) r[2]++; q = 0; } else if (r && (++q > 6 || t === db.length)) { if (r[2] >= 3) out.push(r.map(x => x / 100)); r = null; } }
+  return out;
+}
 // Nobody is quiet for a third of a second in the middle of a word. So a word ends where the voice stops, and the quiet after it is a pause, to be cut.
 const STILL = 35;
 export function shut(words, db, th) {
@@ -169,6 +175,9 @@ export function pieces(s, dur) {
     if (x === q.i0 && q.s < p.e) q.s = p.e;
   }
   for (let k = 1; k < out.length; k++) if (out[k].s < out[k - 1].e && out[k].s > out[k - 1].s && out[k].lo === out[k - 1].lo) out[k].s = out[k - 1].e; // two soft edges that meet play once
+  // what he gave back or took away himself, at the end of the last word (x) or before the first one (y)
+  for (let k = 0; k < out.length; k++) { const p = out[k], z = W[p.i1 - 1], a = W[p.i0]; if (z?.x) p.e = Math.max(p.s + .05, p.e + z.x); if (a?.y) p.s = Math.min(p.e - .05, p.s - a.y); }
+  for (let k = 1; k < out.length; k++) { const p = out[k - 1], q = out[k]; if (!W.length || p.lo !== q.lo || q.e <= p.s || q.s >= p.e || !(W[p.i1 - 1].x || W[q.i0].y)) continue; if (q.s > p.s) { if (W[q.i0].y && !W[p.i1 - 1].x) q.s = p.e; else p.e = q.s; } }
   let f = 0;
   return out.map(({ lo = t0, hi = t1, end, ...p }) => {
     p.s = Math.max(p.s, lo); p.e = Math.min(p.e, hi);
