@@ -115,3 +115,6 @@ label.plain{display:grid;place-items:center;min-height:56px;border-radius:14px;f
 .prompt .foot .note{border:0;padding:0}
 
 #done .two #voiceAdd[hidden]+#more{grid-column:1/-1}#done .two .plain{margin:0}
+
+.gap.pic{display:flex;align-items:center;gap:12px}.gap.pic img{width:40px;height:71px;object-fit:cover;border-radius:8px;flex:none}.gap.pic span{flex:1}.gap.pic b{float:none;flex:none}
+.gap.takes span i{display:block;font-style:normal;color:var(--dim);font-size:15px;margin-top:2px}

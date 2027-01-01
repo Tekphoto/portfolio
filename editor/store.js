@@ -1,0 +1,2 @@
+// The phone keeps big parts here, so they download once.
+export function store(mode, fn) { return new Promise((ok, no) => { const q = indexedDB.open('phone video editor', 1); q.onupgradeneeded = () => q.result.createObjectStore('files'); q.onerror = () => no(q.error); q.onsuccess = () => { const t = q.result.transaction('files', mode), r = fn(t.objectStore('files')); t.oncomplete = () => { ok(r.result); q.result.close(); }; t.onerror = t.onabort = () => no(t.error); }; }); }

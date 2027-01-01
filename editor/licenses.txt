@@ -55,3 +55,7 @@ Only when a person puts in their own free key. Those clips come from pexels.com 
 
 Sound effects
 Made with code for this editor. Nobody else owns them, so no credit is needed.
+
+Picture model
+TinyCLIP, ViT 22M 32 Text 10M, by Microsoft, MIT license. https://github.com/wkcn/TinyCLIP
+The word list comes from CLIP by OpenAI, MIT license. https://github.com/openai/CLIP

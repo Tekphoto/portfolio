@@ -242,6 +242,15 @@ export async function stream(url, size, signal) {
   (async () => { try { for (;;) { const q = await from.read(); if (q.done || have + q.value.length > buf.length) { done = true; stop.abort(); break; } buf.set(q.value, have); have += q.value.length; const w = wake; wake = []; w.forEach(f => f()); } } catch (e) { bad = e; done = true; } wake.forEach(f => f()); })();
   return { source: new M.CustomSource({ getSize: () => size, prefetchProfile: 'none', read: async (a, b) => { while (have < b && !done) await new Promise(f => wake.push(f)); if (have < b && b <= size && a >= have) throw new Error('That moment is too deep in the film to reach from here. Pick an earlier one.'); return buf.slice(a, Math.min(b, have)); } }), close: () => stop.abort() };
 }
+export async function glance(file, pic) {
+  const pics = []; let tiny = '', dur = 0; const c = new OffscreenCanvas(224, 224), x = c.getContext('2d', { alpha: false, willReadFrequently: true });
+  const take = (put, w, h) => { const s = Math.min(w, h), long = Math.max(w, h), at = long / s > 1.3 ? [.33, .67] : [.5]; for (const a of at) { const o = Math.max(0, Math.min(long - s, long * a - s / 2)), k = 224 / s; put(x, -(w > h ? o : 0) * k, -(h > w ? o : 0) * k, w * k, h * k); pics.push(x.getImageData(0, 0, 224, 224).data); }
+    if (!tiny) { const t = document.createElement('canvas'); t.width = 104; t.height = 185; const k = Math.max(104 / w, 185 / h); put(t.getContext('2d'), (104 - w * k) / 2, (185 - h * k) / 2, w * k, h * k); tiny = t.toDataURL('image/jpeg', .6); } };
+  if (pic) { const b = await createImageBitmap(file); take((g, a, y, w, h) => g.drawImage(b, a, y, w, h), b.width, b.height); b.close(); return { pics, tiny, dur }; }
+  await ears(); const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) }), v = await input.getPrimaryVideoTrack(); if (!v || !await v.canDecode()) throw new Error("This phone can't open that clip. Try another one.");
+  try { const first = await v.getFirstTimestamp(), end = await v.computeDuration(); dur = end - first; for await (const s of new M.VideoSampleSink(v).samplesAtTimestamps([.5, .15, .85].sort().map(k => first + dur * k))) { if (!s) continue; take((g, a, y, w, h) => s.draw(g, a, y, w, h), v.displayWidth, v.displayHeight); s.close(); } } finally { input.dispose?.(); }
+  if (!pics.length) throw new Error('That clip is empty.'); return { pics, tiny, dur };
+}
 export async function still(file) { const b = await createImageBitmap(file), k = Math.min(1, 2200 / Math.max(b.width, b.height)), w = Math.round(b.width * k), h = Math.round(b.height * k), c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(b, 0, 0, w, h); b.close(); return { blob: await c.convertToBlob({ type: 'image/jpeg', quality: .92 }), w, h, dur: 0, pic: 1 }; }
 // Hands out the right B roll picture for every frame while the video is being made
 function overlay(list, W, H) {
